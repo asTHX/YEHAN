@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Never commit Android signing material
+*.jks
+*.keystore
+*.p12
+keystore.properties
