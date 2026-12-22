@@ -40,6 +40,15 @@ jobs:
           echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
           echo "APK_NAME=PANEL94-${RELEASE_TAG}.apk" >> "$GITHUB_ENV"
 
+      - name: Ensure manual release uses a new tag
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $RELEASE_TAG already exists. Enter a new version tag (for example v1.0.1)."
+            exit 1
+          fi
+
       - name: Verify signing secrets
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -154,6 +163,11 @@ jobs:
           - 校验文件：\`${APK_NAME}.sha256\`
           EOF
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "PANEL 94 · 灰墙短波 ${RELEASE_TAG}" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --latest
             gh release upload "$RELEASE_TAG" \
               "release/$APK_NAME" "release/$APK_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" --clobber
