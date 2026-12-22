@@ -1,0 +1,8 @@
+{
+  "name": "PANEL 94 · 灰墙短波",
+  "description": "一座架设在无名北方工业城预制板楼顶层的深夜短波电台，只在 23:00–05:00 开播。纯代码实时渲染四套工业视觉频道、短波信号干扰与模拟声学引擎。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
