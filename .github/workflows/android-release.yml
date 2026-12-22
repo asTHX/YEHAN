@@ -70,7 +70,7 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
 
@@ -123,7 +123,7 @@ jobs:
           "$BUILD_TOOLS/aapt2" dump badging "release/$APK_NAME" | head -n 20
 
       - name: Upload APK as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PANEL94-${{ env.RELEASE_TAG }}-apk
           path: |
