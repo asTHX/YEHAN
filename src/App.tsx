@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX, ChevronUp, Power, Clock } from 'lucide-react';
+import { Volume2, VolumeX, ChevronUp, Power, Clock, BookOpen, Sliders } from 'lucide-react';
 import { PUBLIC_STATIONS, STATIONS } from './data/stations';
 import {
   ClockMode,
@@ -8,6 +8,19 @@ import {
   WorldActId,
   resolveActFromHour,
 } from './data/worldTimeline';
+import {
+  AudioMixPreset,
+  DEFAULT_AUDIO_MIX,
+  DutyLogEntry,
+  NODE_LORE,
+  STATION_PRIMARY_NODE,
+  TimeLayer,
+  WEATHER_SEEDS,
+  WEATHER_SEED_ORDER,
+  WORLD_ACT_TO_ACT_ID,
+  WeatherSeed,
+  getDateWeatherSeed,
+} from './data/lore';
 import { computeSpatialReception } from './data/cityNodes';
 import { CLUE_BY_ID, ClueId } from './data/clues';
 import { UserEchoPostcard, formatEchoBroadcastLine } from './data/postcards';
@@ -29,6 +42,7 @@ import { CityGridView } from './components/CityGridView';
 import { PostcardsView } from './components/PostcardsView';
 import { ArchiveView, RecordedClip } from './components/ArchiveView';
 import { EndingLetterModal } from './components/EndingLetterModal';
+import { DutyLogDrawer } from './components/DutyLogDrawer';
 import { AppTab, BottomNav } from './components/BottomNav';
 import { VuMeter } from './components/VuMeter';
 import { MiniSpectrum } from './components/MiniSpectrum';
@@ -37,15 +51,35 @@ const STORAGE_CLIPS_KEY = 'panel94_recorded_clips_v1';
 const STORAGE_STAMPS_KEY = 'panel94_stamped_postcards_v1';
 const STORAGE_CLUES_KEY = 'panel94_discovered_clues_v1';
 const STORAGE_ECHOES_KEY = 'panel94_user_echoes_v1';
+const STORAGE_MIX_KEY = 'panel94_audio_mix_v1';
+const STORAGE_DUTY_LOG_KEY = 'panel94_duty_log_v1';
+const STORAGE_WEATHER_KEY = 'panel94_weather_seed_v1';
+const STORAGE_TIME_LAYER_KEY = 'panel94_time_layer_v1';
 
-const SEED_CLIP: RecordedClip = {
-  id: 'seed-01',
-  frequency: 102.8,
-  stationName: '熄灯之后',
-  timestamp: '03:20:09',
-  excerpt:
-    '对面七号楼一百四十四扇窗户里，现在只有五扇还亮着，其中三楼东头那扇已经亮了三个通宵。',
-};
+const SEED_CLIPS: RecordedClip[] = [
+  {
+    id: 'seed-01',
+    frequency: 102.8,
+    stationName: '熄灯之后',
+    timestamp: '03:20:09',
+    tapeSide: 'A',
+    weatherName: '西北白毛风',
+    customNote: '印刷厂旧排班表旁抄下来的频点',
+    excerpt:
+      '印刷机早就停了，车间里还留着一层厚厚的煤油和旧纸味道。值班老头戴着套袖在账本上勾勾画画，台灯灯罩边沿烤得发黄卷边。',
+  },
+  {
+    id: 'seed-94b',
+    frequency: 94.0,
+    stationName: '编号站 94.0',
+    timestamp: '02:17:04',
+    tapeSide: 'B',
+    weatherName: '干冷晴冻',
+    customNote: '原速听不清，老郑说要切 0.5x 慢放',
+    excerpt:
+      '··· ─ ─ ··· 0407 / 1119 / 0420 / 4073 / 0094 · 楼顶私改短波中继台，02:17 弱信号载波。',
+  },
+];
 
 function loadStorageArray<T>(key: string, fallback: T[]): T[] {
   if (typeof window === 'undefined') return fallback;
@@ -54,6 +88,31 @@ function loadStorageArray<T>(key: string, fallback: T[]): T[] {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadStorageObject<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? { ...fallback, ...parsed } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadStorageString<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw && (allowed as readonly string[]).includes(raw)) {
+      return raw as T;
+    }
+    return fallback;
   } catch {
     return fallback;
   }
@@ -69,17 +128,34 @@ export default function App() {
 
   const [booted, setBooted] = useState(skipBoot);
   const [poweredOff, setPoweredOff] = useState(false);
+  const [signOffLabel, setSignOffLabel] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('tuner');
   const [frequency, setFrequency] = useState<number>(88.6);
   const [muted, setMuted] = useState<boolean>(false);
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
   const [staticEnabled, setStaticEnabled] = useState<boolean>(true);
-  const [volume, setVolume] = useState<number>(0.68);
   const [boundFiles, setBoundFiles] = useState<Record<string, string>>({});
 
-  // Three-Act Living Timeline state (tap top clock to open switcher, long-press to CRT sleep)
+  // Unified World State: 3-Act Clock + Dual-Layer Timeline + 4-Weather Seed + 3-Layer Audio Mix
   const [clockMode, setClockMode] = useState<ClockMode>('act2');
   const [timelineMenuOpen, setTimelineMenuOpen] = useState<boolean>(false);
+  const [timeLayer, setTimeLayer] = useState<TimeLayer>(() =>
+    loadStorageString<TimeLayer>(STORAGE_TIME_LAYER_KEY, ['LIVE', 'ARCHIVE'], 'LIVE')
+  );
+  const [weatherSeed, setWeatherSeed] = useState<WeatherSeed>(() =>
+    loadStorageString<WeatherSeed>(STORAGE_WEATHER_KEY, WEATHER_SEED_ORDER, getDateWeatherSeed())
+  );
+  const [narrowbandNR, setNarrowbandNR] = useState<number>(0.18);
+  const nrClueAwardedRef = useRef<boolean>(false);
+  const [audioMix, setAudioMix] = useState<AudioMixPreset>(() =>
+    loadStorageObject<AudioMixPreset>(STORAGE_MIX_KEY, DEFAULT_AUDIO_MIX)
+  );
+  const [signOffCountdownSec, setSignOffCountdownSec] = useState<number | null>(null);
+  const [dutyLogOpen, setDutyLogOpen] = useState<boolean>(false);
+  const [dutyLog, setDutyLog] = useState<DutyLogEntry[]>(() =>
+    loadStorageArray<DutyLogEntry>(STORAGE_DUTY_LOG_KEY, [])
+  );
+
   const [nowDate, setNowDate] = useState<Date>(() => new Date());
   const clockHoldTimerRef = useRef<number | null>(null);
   const clockDidLongPressRef = useRef<boolean>(false);
@@ -96,7 +172,7 @@ export default function App() {
   const [clueToast, setClueToast] = useState<{ title: string; subtitle: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Anonymous Echo Postcards submitted by user
+  // Anonymous Echo Postcards / Personal Night-Shift QSL Cards submitted by user
   const [userEchoes, setUserEchoes] = useState<UserEchoPostcard[]>(() =>
     loadStorageArray<UserEchoPostcard>(STORAGE_ECHOES_KEY, [])
   );
@@ -118,10 +194,12 @@ export default function App() {
     startY: 0,
   });
 
-  // Archive data
-  const [clips, setClips] = useState<RecordedClip[]>(() =>
-    loadStorageArray<RecordedClip>(STORAGE_CLIPS_KEY, [SEED_CLIP])
-  );
+  // Archive data (ensure Side B 94.0 weak-signal tape exists on fresh load)
+  const [clips, setClips] = useState<RecordedClip[]>(() => {
+    const loaded = loadStorageArray<RecordedClip>(STORAGE_CLIPS_KEY, SEED_CLIPS);
+    const hasSideB = loaded.some((c) => c.tapeSide === 'B');
+    return hasSideB ? loaded : [...loaded, SEED_CLIPS[1]];
+  });
   const [stampedIds, setStampedIds] = useState<string[]>(() =>
     loadStorageArray<string>(STORAGE_STAMPS_KEY, [])
   );
@@ -161,22 +239,34 @@ export default function App() {
   const spatialReception = useMemo(() => computeSpatialReception(listenerPos), [listenerPos]);
   const actDispatch = actCfg.dispatches[activeStation.id];
   const allCluesSolved = discoveredClues.length >= 5;
+  const activeActId = WORLD_ACT_TO_ACT_ID[worldAct];
+  const primaryNode = NODE_LORE[STATION_PRIMARY_NODE[activeStation.id]];
+  const weatherMeta = WEATHER_SEEDS[weatherSeed];
+  const nearSecret94 = Math.abs(frequency - 94.0) <= 0.45;
 
-  // Build active rolling monologues: Act-specific script + live local Anonymous Echo response on 88.6 & 102.8
+  // Build active rolling monologues:
+  // 1) Lead with authoritative verbatim NODE_LORE act script
+  // 2) In ARCHIVE layer, weave in verbatim 2006 red/blue annotation
+  // 3) Inject user personal night-shift QSL record into ACT_III (and 88.6 / 102.8)
   const activeMonologues = useMemo(() => {
-    const base = [...actDispatch.monologues];
+    const base: string[] = [primaryNode.acts[activeActId]];
+    if (timeLayer === 'ARCHIVE') {
+      base.push(`【旧档 2006 补注】${primaryNode.archiveNote2006}`);
+    }
+    actDispatch.monologues.forEach((line) => {
+      if (!base.includes(line)) base.push(line);
+    });
     if (
       userEchoes.length > 0 &&
-      (activeStation.id === 'night-shift' || activeStation.id === 'after-lights')
+      (worldAct === 'act3' || activeStation.id === 'night-shift' || activeStation.id === 'after-lights')
     ) {
       const echoBroadcast = formatEchoBroadcastLine(userEchoes[0]);
-      // Insert right after the opening line so the radio naturally reads out the listener's echo!
       base.splice(1, 0, echoBroadcast);
     }
     return base;
-  }, [actDispatch.monologues, activeStation.id, userEchoes]);
+  }, [primaryNode, activeActId, timeLayer, actDispatch.monologues, userEchoes, worldAct, activeStation.id]);
 
-  // Persist user collections to localStorage
+  // Persist user collections & state to localStorage
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_CLIPS_KEY, JSON.stringify(clips));
@@ -209,6 +299,30 @@ export default function App() {
     }
   }, [userEchoes]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_DUTY_LOG_KEY, JSON.stringify(dutyLog));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [dutyLog]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_WEATHER_KEY, weatherSeed);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [weatherSeed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_TIME_LAYER_KEY, timeLayer);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [timeLayer]);
+
   // Clean up timers & audio engine on unmount
   useEffect(() => {
     return () => {
@@ -223,9 +337,12 @@ export default function App() {
   const ensureAudioUnlocked = useCallback(() => {
     if (!radioEngine.isUnlocked()) {
       radioEngine.unlock();
+      radioEngine.setAudioMix(audioMix);
+      radioEngine.setWeatherSeed(weatherSeed);
+      radioEngine.setNarrowbandFilter(narrowbandNR);
       setAudioUnlocked(true);
     }
-  }, []);
+  }, [audioMix, weatherSeed, narrowbandNR]);
 
   // Sync frequency to Web Audio engine & detect signal lock transitions
   useEffect(() => {
@@ -244,6 +361,19 @@ export default function App() {
     radioEngine.setWorldAct(worldAct);
     setMonologueIdx(0);
   }, [worldAct]);
+
+  // Sync 4-weather seed, 3-layer mix, and narrowband NR filter into audio engine
+  useEffect(() => {
+    radioEngine.setWeatherSeed(weatherSeed);
+  }, [weatherSeed]);
+
+  useEffect(() => {
+    radioEngine.setAudioMix(audioMix);
+  }, [audioMix]);
+
+  useEffect(() => {
+    radioEngine.setNarrowbandFilter(narrowbandNR);
+  }, [narrowbandNR]);
 
   // Sync City Grid spatial proximity & 50Hz thermal plant hum into audio engine
   useEffect(() => {
@@ -411,22 +541,62 @@ export default function App() {
     triggerHaptic('light');
   };
 
-  // --- CRT Power-Off / Sleep Easter Egg ---
-  const handlePowerOff = useCallback(() => {
-    ensureAudioUnlocked();
-    triggerHaptic('heavy');
-    radioEngine.playPowerOffCrt();
-    radioEngine.setPoweredOff(true);
-    setDrawerOpen(false);
-    setTimelineMenuOpen(false);
-    setPoweredOff(true);
-  }, [ensureAudioUnlocked]);
+  // --- CRT Power-Off / Sleep & 05:00 Sign-Off Ritual ---
+  const handlePowerOff = useCallback(
+    (customReason?: string) => {
+      ensureAudioUnlocked();
+      triggerHaptic('heavy');
+      if (customReason) {
+        radioEngine.playSignOffRelay();
+      } else {
+        radioEngine.playPowerOffCrt();
+      }
+      radioEngine.setPoweredOff(true);
+      setSignOffLabel(customReason ?? null);
+      setSignOffCountdownSec(null);
+      setDrawerOpen(false);
+      setDutyLogOpen(false);
+      setTimelineMenuOpen(false);
+      setPoweredOff(true);
+    },
+    [ensureAudioUnlocked]
+  );
+
+  const handleTriggerSignOffNow = useCallback(() => {
+    handlePowerOff('05:00 落闸收台 · 继电器已断开 · 轻触屏幕重新开机');
+  }, [handlePowerOff]);
+
+  // 05:00 sign-off countdown timer
+  useEffect(() => {
+    if (signOffCountdownSec === null) return;
+    if (signOffCountdownSec <= 0) {
+      handleTriggerSignOffNow();
+      return;
+    }
+    const id = window.setInterval(() => {
+      setSignOffCountdownSec((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [signOffCountdownSec, handleTriggerSignOffNow]);
+
+  // Auto-unlock CLUE-05 (0094) when narrowband NR filter isolates 94.0 MHz signal cleanly
+  useEffect(() => {
+    if (metrics.isHiddenLock && narrowbandNR >= 0.72) {
+      if (!nrClueAwardedRef.current && !discoveredClues.includes('CLUE-05')) {
+        nrClueAwardedRef.current = true;
+        handleDiscoverClue('CLUE-05', '94.0 MHz 窄带滤波 NR 滤除杂波 · PANEL 0094 在线');
+      }
+    } else if (!metrics.isHiddenLock) {
+      nrClueAwardedRef.current = false;
+    }
+  }, [metrics.isHiddenLock, narrowbandNR, discoveredClues, handleDiscoverClue]);
 
   const handlePowerOn = useCallback(() => {
     ensureAudioUnlocked();
     triggerHaptic('medium');
     radioEngine.setPoweredOff(false);
     radioEngine.playPowerOnCrt();
+    setSignOffLabel(null);
     setPoweredOff(false);
     setBooted(false);
   }, [ensureAudioUnlocked]);
@@ -486,18 +656,21 @@ export default function App() {
     triggerHaptic('heavy');
     radioEngine.playRecLatch();
 
+    const is94 = Math.abs(frequency - 94.0) < 0.15;
     const newClip: RecordedClip = {
       id: `clip-${Date.now()}`,
       frequency: Number(frequency.toFixed(1)),
       stationName: metrics.isLocked ? activeStation.nameZh : '空频杂波采样',
       timestamp: displayTimeString,
+      tapeSide: is94 ? 'B' : 'A',
+      weatherName: weatherMeta.nameZh,
       excerpt: rawMonologue,
     };
 
     setClips((prev) => [newClip, ...prev]);
     setRecSavedFlash(true);
     window.setTimeout(() => setRecSavedFlash(false), 1600);
-  }, [activeStation.nameZh, displayTimeString, frequency, metrics.isLocked, rawMonologue]);
+  }, [activeStation.nameZh, displayTimeString, frequency, metrics.isLocked, rawMonologue, weatherMeta.nameZh]);
 
   const stopRecHold = useCallback(() => {
     if (recHoldRafRef.current) {
@@ -616,10 +789,45 @@ export default function App() {
     triggerHaptic('light');
   };
 
-  const handleVolumeChange = (nextVol: number) => {
+  const handleAudioMixChange = (nextMix: AudioMixPreset) => {
     ensureAudioUnlocked();
-    setVolume(nextVol);
-    radioEngine.setMasterVolume(nextVol);
+    setAudioMix(nextMix);
+    radioEngine.setAudioMix(nextMix);
+  };
+
+  const handleSaveMixPreset = () => {
+    ensureAudioUnlocked();
+    triggerHaptic('medium');
+    radioEngine.playStampThud();
+    try {
+      window.localStorage.setItem(STORAGE_MIX_KEY, JSON.stringify(audioMix));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleUpdateClipNote = (clipId: string, note: string) => {
+    setClips((prev) => prev.map((c) => (c.id === clipId ? { ...c, customNote: note } : c)));
+  };
+
+  const handleStampDutyLog = () => {
+    ensureAudioUnlocked();
+    triggerHaptic('heavy');
+    radioEngine.playStampThud();
+    const d = new Date();
+    const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')} ${actCfg.timeLabel}`;
+    const entry: DutyLogEntry = {
+      id: `duty-${Date.now()}`,
+      dateStr,
+      actId: activeActId,
+      weather: weatherSeed,
+      mainStationFreq: Number(frequency.toFixed(1)),
+      mainStationName: activeStation.nameZh,
+      stampCode: `P94-${String(dutyLog.length + 1).padStart(2, '0')}`,
+    };
+    setDutyLog((prev) => [entry, ...prev]);
   };
 
   const handleSelectTab = (tab: AppTab) => {
@@ -627,6 +835,7 @@ export default function App() {
     triggerHaptic('tick');
     radioEngine.playTick();
     setDrawerOpen(false);
+    setDutyLogOpen(false);
     setTimelineMenuOpen(false);
     setActiveTab(tab);
   };
@@ -666,43 +875,65 @@ export default function App() {
         {!booted && !poweredOff && <BootSequence onComplete={() => setBooted(true)} />}
 
         {/* CRT Power-Off / Sleep Easter Egg Overlay */}
-        {poweredOff && <CrtPowerOverlay onWake={handlePowerOn} />}
+        {poweredOff && <CrtPowerOverlay onWake={handlePowerOn} signOffLabel={signOffLabel} />}
 
-        {/* Top Minimal Industrial Status Bar with Interactive 3-Act Clock */}
-        <header className="pt-safe relative z-30 flex h-[44px] shrink-0 items-center justify-between border-b border-[#2C3136] bg-[#111315] px-3">
-          <div className="flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 bg-[#E05A2B]" aria-hidden="true" />
-            <span className="font-mono-tech text-[11px] font-bold tracking-[0.16em] text-[#D8D6D0] whitespace-nowrap">
+        {/* Top Minimal Industrial Status Bar with Interactive 3-Act Clock & Duty Log */}
+        <header className="pt-safe relative z-30 flex h-[44px] shrink-0 items-center justify-between border-b border-[#2C3136] bg-[#111315] px-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="inline-block h-2 w-2 shrink-0 bg-[#E05A2B]" aria-hidden="true" />
+            <span className="font-mono-tech text-[10.5px] font-bold tracking-[0.14em] text-[#D8D6D0] whitespace-nowrap">
               PANEL 94
             </span>
+            {timeLayer === 'ARCHIVE' && (
+              <span className="bg-[#E05A2B]/18 px-1 py-0.5 font-mono-tech text-[8px] font-semibold text-[#E05A2B] whitespace-nowrap">
+                旧档
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {/* Interactive Three-Act Clock Button (tap = switch 23:00 / 02:00 / 04:40, hold = CRT sleep) */}
+          <div className="flex items-center gap-1">
+            {/* Interactive Three-Act Clock + Weather + Dual-Layer Switcher Trigger */}
             <button
               type="button"
               data-testid="clock-act-toggle"
-              aria-label={`当前时段 ${actCfg.timeLabel} ${actCfg.titleZh}，轻触切换深夜三幕，长按显像管休眠`}
+              aria-label={`当前时段 ${actCfg.timeLabel} ${actCfg.titleZh}，轻触展开时段、旧档与气象开关，长按显像管休眠`}
               aria-expanded={timelineMenuOpen}
-              title="轻触切换深夜三幕 / 长按显像管休眠"
+              title="轻触展开三幕 / 旧档 / 气象开关 · 长按休眠"
               onPointerDown={handleClockPointerDown}
               onPointerUp={handleClockPointerUp}
               onPointerLeave={handleClockPointerCancel}
               onPointerCancel={handleClockPointerCancel}
-              className={`flex h-7 items-center gap-1.5 border px-2 font-mono-tech text-[10px] tracking-[0.06em] transition-colors ${
+              className={`flex h-7 items-center gap-1 border px-1.5 font-mono-tech text-[9.5px] tracking-[0.04em] transition-colors ${
                 timelineMenuOpen
                   ? 'border-[#E05A2B] bg-[#E05A2B]/15 text-[#ECEAE4]'
                   : 'border-[#2C3136] bg-[#16191D] text-[#C8CBCF] active:border-[#E05A2B]'
               }`}
             >
-              <Clock size={10} strokeWidth={1.25} className="text-[#E05A2B]" />
+              <Clock size={10} strokeWidth={1.25} className="shrink-0 text-[#E05A2B]" />
               <span>{displayTimeString}</span>
-              <span className="text-[9px] text-[#E05A2B]">{actCfg.titleZh}</span>
+              <span className="text-[8.5px] text-[#E05A2B]">{actCfg.titleZh}</span>
+            </button>
+
+            {/* Minimal Duty Log Book Button */}
+            <button
+              type="button"
+              data-testid="duty-log-button"
+              onClick={() => {
+                ensureAudioUnlocked();
+                triggerHaptic('light');
+                setTimelineMenuOpen(false);
+                setDutyLogOpen(true);
+              }}
+              aria-label="打开值班簿"
+              title="值班簿签章"
+              className="flex h-7 w-7 items-center justify-center border border-[#2C3136] bg-[#1B1E21] text-[#D8D6D0] active:border-[#E05A2B] active:text-[#E05A2B]"
+            >
+              <BookOpen size={12} strokeWidth={1.25} />
             </button>
 
             {/* Compact real-time signal strength bars */}
             <div
-              className="flex items-end gap-[2px] pl-0.5"
+              className="flex items-end gap-[2px] px-0.5"
               aria-label={`当前信号强度 ${signalBars} 格`}
               title={`Signal ${Math.round(metrics.signal * 100)}%`}
             >
@@ -710,7 +941,7 @@ export default function App() {
                 <span
                   key={i}
                   style={{ height: `${h}px` }}
-                  className={`block w-[2.5px] transition-colors ${
+                  className={`block w-[2px] transition-colors ${
                     i < signalBars
                       ? metrics.isLocked
                         ? 'bg-[#E05A2B]'
@@ -734,73 +965,152 @@ export default function App() {
               }`}
             >
               {muted ? (
-                <VolumeX size={13} strokeWidth={1.25} />
+                <VolumeX size={12} strokeWidth={1.25} />
               ) : (
-                <Volume2 size={13} strokeWidth={1.25} />
+                <Volume2 size={12} strokeWidth={1.25} />
               )}
             </button>
 
             {/* Minimal CRT Power / Sleep Button */}
             <button
               type="button"
-              onClick={handlePowerOff}
+              onClick={() => handlePowerOff()}
               data-testid="power-off-button"
               aria-label="显像管关机休眠"
               title="显像管关机休眠"
               className="flex h-7 w-7 items-center justify-center border border-[#2C3136] bg-[#1B1E21] text-[#868B90] transition-colors hover:border-[#E05A2B]/60 hover:text-[#E05A2B] active:border-[#E05A2B] active:text-[#E05A2B] focus-visible:outline-1 focus-visible:outline-[#E05A2B]"
             >
-              <Power size={13} strokeWidth={1.25} />
+              <Power size={12} strokeWidth={1.25} />
             </button>
           </div>
         </header>
 
-        {/* Collapsible Three-Act Timeline Switcher Strip */}
+        {/* Collapsible World Control Strip: 3-Act Timeline + Dual-Layer (LIVE/ARCHIVE) + 4-Weather Seed */}
         {timelineMenuOpen && (
           <div
             data-testid="timeline-act-bar"
-            className="relative z-30 shrink-0 border-b border-[#E05A2B]/55 bg-[#15181C] px-3 py-2"
+            className="relative z-30 shrink-0 space-y-2.5 border-b border-[#E05A2B]/55 bg-[#15181C] px-3 py-2.5"
           >
-            <div className="mb-1.5 flex items-center justify-between font-mono-tech text-[8.5px] tracking-[0.12em] text-[#868B90]">
-              <span>流动的深夜三幕 · NOCTURNAL TIMELINE</span>
-              <span className="text-[#D8D6D0]">{actCfg.tempC.toFixed(1)}°C · {actCfg.pressureMpa.toFixed(3)} MPa</span>
-            </div>
-            <div className="grid grid-cols-4 gap-1">
-              {WORLD_ACT_ORDER.map((actId) => {
-                const item = WORLD_ACTS[actId];
-                const selected = clockMode === actId;
-                return (
-                  <button
-                    key={actId}
-                    type="button"
-                    data-testid={`select-${actId}`}
-                    onClick={() => handleSelectClockMode(actId)}
-                    className={`flex flex-col items-center border py-1.5 font-mono-tech transition-colors ${
-                      selected
-                        ? 'border-[#E05A2B] bg-[#E05A2B]/18 text-[#F2EFE9]'
-                        : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
-                    }`}
-                  >
-                    <span className={`text-[10px] font-bold ${selected ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'}`}>
-                      {item.timeLabel}
-                    </span>
-                    <span className="mt-0.5 text-[9px]">{item.titleZh}</span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => handleSelectClockMode('auto')}
-                className={`flex flex-col items-center border py-1.5 font-mono-tech transition-colors ${
-                  clockMode === 'auto'
-                    ? 'border-[#E05A2B] bg-[#E05A2B]/18 text-[#F2EFE9]'
-                    : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
-                }`}
-              >
-                <span className={`text-[10px] font-bold ${clockMode === 'auto' ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'}`}>
-                  AUTO
+            {/* Row 1: Three-Act Timeline */}
+            <div>
+              <div className="mb-1 flex items-center justify-between font-mono-tech text-[8.5px] tracking-[0.1em] text-[#868B90]">
+                <span>流动的深夜三幕 · TIMELINE</span>
+                <span className="text-[#D8D6D0]">
+                  {(actCfg.tempC + weatherMeta.tempOffsetC * 0.45).toFixed(1)}°C · {weatherMeta.nameZh}
                 </span>
-                <span className="mt-0.5 text-[9px]">自然推进</span>
-              </button>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {WORLD_ACT_ORDER.map((actId) => {
+                  const item = WORLD_ACTS[actId];
+                  const selected = clockMode === actId;
+                  return (
+                    <button
+                      key={actId}
+                      type="button"
+                      data-testid={`select-${actId}`}
+                      onClick={() => handleSelectClockMode(actId)}
+                      className={`flex h-11 flex-col items-center justify-center border font-mono-tech transition-colors ${
+                        selected
+                          ? 'border-[#E05A2B] bg-[#E05A2B]/18 text-[#F2EFE9]'
+                          : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
+                      }`}
+                    >
+                      <span className={`text-[10px] font-bold ${selected ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'}`}>
+                        {item.timeLabel}
+                      </span>
+                      <span className="mt-0.5 text-[8.5px]">{item.titleZh}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleSelectClockMode('auto')}
+                  className={`flex h-11 flex-col items-center justify-center border font-mono-tech transition-colors ${
+                    clockMode === 'auto'
+                      ? 'border-[#E05A2B] bg-[#E05A2B]/18 text-[#F2EFE9]'
+                      : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
+                  }`}
+                >
+                  <span className={`text-[10px] font-bold ${clockMode === 'auto' ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'}`}>
+                    AUTO
+                  </span>
+                  <span className="mt-0.5 text-[8.5px]">自然推进</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: Dual-Layer Physical Toggle (LIVE vs ARCHIVE 1999·2006) */}
+            <div>
+              <div className="mb-1 flex items-center justify-between font-mono-tech text-[8.5px] tracking-[0.1em] text-[#868B90]">
+                <span>双层时间轴 · TIME LAYER</span>
+                <span className={timeLayer === 'ARCHIVE' ? 'text-[#E05A2B]' : 'text-[#868B90]'}>
+                  {timeLayer === 'ARCHIVE' ? '旧磁带颗粒 + 2006 红蓝批注' : '今夜实况广播'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="layer-toggle-live"
+                  onClick={() => {
+                    radioEngine.playTick();
+                    setTimeLayer('LIVE');
+                  }}
+                  className={`flex h-10 items-center justify-center gap-1.5 border font-mono-tech text-[10px] font-semibold ${
+                    timeLayer === 'LIVE'
+                      ? 'border-[#D8D6D0] bg-[#D8D6D0] text-[#111315]'
+                      : 'border-[#2C3136] bg-[#111315] text-[#868B90]'
+                  }`}
+                >
+                  <span>今夜实时 · LIVE</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="layer-toggle-archive"
+                  onClick={() => {
+                    radioEngine.playTick();
+                    setTimeLayer('ARCHIVE');
+                  }}
+                  className={`flex h-10 items-center justify-center gap-1.5 border font-mono-tech text-[10px] font-semibold ${
+                    timeLayer === 'ARCHIVE'
+                      ? 'border-[#E05A2B] bg-[#E05A2B]/20 text-[#E05A2B]'
+                      : 'border-[#2C3136] bg-[#111315] text-[#868B90]'
+                  }`}
+                >
+                  <span>旧档回放 · 1999·2006</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Row 3: 4 Northern Winter Weather Seeds */}
+            <div>
+              <div className="mb-1 flex items-center justify-between font-mono-tech text-[8.5px] tracking-[0.1em] text-[#868B90]">
+                <span>今夜气象种子 · WEATHER SEED</span>
+                <span className="truncate pl-2 text-[#B8BDC2]">{weatherMeta.tempRange}</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {WEATHER_SEED_ORDER.map((seed) => {
+                  const cfg = WEATHER_SEEDS[seed];
+                  const active = weatherSeed === seed;
+                  return (
+                    <button
+                      key={seed}
+                      type="button"
+                      data-testid={`weather-${seed}`}
+                      onClick={() => {
+                        radioEngine.playTick();
+                        setWeatherSeed(seed);
+                      }}
+                      className={`flex h-10 items-center justify-center border px-1 font-mono-tech text-[9.5px] transition-colors ${
+                        active
+                          ? 'border-[#E05A2B] bg-[#E05A2B]/18 font-semibold text-[#F2EFE9]'
+                          : 'border-[#2C3136] bg-[#111315] text-[#868B90]'
+                      }`}
+                    >
+                      {cfg.nameZh}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -840,6 +1150,9 @@ export default function App() {
                 parallaxX={parallax.x}
                 parallaxY={parallax.y}
                 worldAct={worldAct}
+                weatherSeed={weatherSeed}
+                timeLayer={timeLayer}
+                narrowbandNR={narrowbandNR}
                 allCluesSolved={allCluesSolved}
               />
 
@@ -918,8 +1231,35 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Bottom Viewport Overlay: Live Act Anchor Monologue */}
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#111315] via-[#111315]/88 to-transparent px-4 pt-10 pb-3">
+              {/* Bottom Viewport Overlay: 94.0 MHz Narrowband BW/NR Filter + Live Act Anchor Monologue */}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#111315] via-[#111315]/90 to-transparent px-4 pt-8 pb-3">
+                {nearSecret94 && (
+                  <div
+                    data-testid="narrowband-nr-strip"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="mb-2 flex items-center gap-2 border border-[#E05A2B]/65 bg-[#0C0E10]/92 px-2.5 py-1.5"
+                  >
+                    <Sliders size={11} strokeWidth={1.5} className="shrink-0 text-[#E05A2B]" />
+                    <span className="shrink-0 font-mono-tech text-[9px] font-semibold text-[#E05A2B]">
+                      BW/NR
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={narrowbandNR}
+                      data-testid="narrowband-nr-slider"
+                      aria-label="94.0 MHz 窄带滤波降噪旋钮"
+                      onChange={(e) => setNarrowbandNR(Number(e.target.value))}
+                      className="p94-slider h-1.5 min-w-0 flex-1"
+                    />
+                    <span className="shrink-0 font-mono-tech text-[9px] text-[#ECEAE4]">
+                      {Math.round(narrowbandNR * 100)}%
+                    </span>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -932,7 +1272,7 @@ export default function App() {
                 >
                   <div className="mb-1 flex items-center justify-between font-mono-tech text-[9px] tracking-[0.14em] text-[#868B90]">
                     <span>
-                      {actCfg.actCode} · {actCfg.timeLabel} ·{' '}
+                      {actCfg.actCode} · {weatherMeta.nameZh} ·{' '}
                       {String((monologueIdx % activeMonologues.length) + 1).padStart(2, '0')}/
                       {String(activeMonologues.length).padStart(2, '0')}
                     </span>
@@ -940,9 +1280,9 @@ export default function App() {
                       <span>
                         {metrics.isHiddenLock
                           ? allCluesSolved
-                            ? '开启 1999 退信终章'
-                            : '展开暗频卷宗'
-                          : '展开节目卷宗'}
+                            ? '开启 1999 档案袋'
+                            : '展开暗频热敏卷宗'
+                          : '展开值班热敏单'}
                       </span>
                       <ChevronUp size={11} strokeWidth={1.25} />
                     </span>
@@ -1108,6 +1448,7 @@ export default function App() {
           <CityGridView
             listenerPos={listenerPos}
             worldAct={worldAct}
+            timeLayer={timeLayer}
             discoveredClues={discoveredClues}
             onListenerMove={setListenerPos}
             onTuneToFrequency={handleJumpFromOtherTab}
@@ -1121,6 +1462,8 @@ export default function App() {
             stampedIds={stampedIds}
             discoveredClues={discoveredClues}
             userEchoes={userEchoes}
+            timeLayer={timeLayer}
+            weatherSeed={weatherSeed}
             focusedPostcardId={focusedPostcardId}
             onClearFocusedPostcard={() => setFocusedPostcardId(null)}
             onToggleStamp={handleToggleStamp}
@@ -1139,20 +1482,31 @@ export default function App() {
             isAudioActive={!muted && (audioUnlocked || metrics.isLocked)}
             activeFrequency={frequency}
             activeStationName={activeStation.nameZh}
+            weatherSeed={weatherSeed}
             boundFiles={boundFiles}
             staticEnabled={staticEnabled}
-            volume={volume}
+            audioMix={audioMix}
+            signOffCountdownSec={signOffCountdownSec}
             onDeleteClip={(id) => {
               triggerHaptic('light');
               setClips((prev) => prev.filter((c) => c.id !== id));
             }}
+            onUpdateClipNote={handleUpdateClipNote}
             onJumpToFrequency={handleJumpFromOtherTab}
             onRemoveStamp={handleToggleStamp}
             onOpenEndingLetter={() => setEndingLetterOpen(true)}
+            onDiscoverClue={handleDiscoverClue}
             onBindLocalMp3={handleBindLocalMp3}
             onClearLocalMp3={handleClearLocalMp3}
             onToggleStatic={handleToggleStatic}
-            onVolumeChange={handleVolumeChange}
+            onAudioMixChange={handleAudioMixChange}
+            onSaveMixPreset={handleSaveMixPreset}
+            onTriggerSignOffNow={handleTriggerSignOffNow}
+            onSetSignOffTimer={(mins) => {
+              ensureAudioUnlocked();
+              triggerHaptic('light');
+              setSignOffCountdownSec(mins ? mins * 60 : null);
+            }}
           />
         )}
 
@@ -1164,11 +1518,13 @@ export default function App() {
           onSelectTab={handleSelectTab}
         />
 
-        {/* Layer 2: Pseudo-Documentary Broadcast Deep-Dive Drawer */}
+        {/* Layer 2: Yellowed Thermal Receipt Broadcast Duty Slip Drawer */}
         <BroadcastDrawer
           open={drawerOpen}
           station={activeStation}
           worldAct={worldAct}
+          weatherSeed={weatherSeed}
+          timeLayer={timeLayer}
           discoveredClues={discoveredClues}
           activeParagraphIndex={monologueIdx % activeStation.paragraphs.length}
           onSelectAct={(act) => handleSelectClockMode(act)}
@@ -1181,7 +1537,19 @@ export default function App() {
           onClose={() => setDrawerOpen(false)}
         />
 
-        {/* Layer 3: Final Decrypted 1999 Returned Letter Modal */}
+        {/* Minimal Kraft-Paper Duty Log Drawer */}
+        <DutyLogDrawer
+          open={dutyLogOpen}
+          entries={dutyLog}
+          currentAct={activeActId}
+          currentWeather={weatherSeed}
+          currentFreq={frequency}
+          currentStationName={activeStation.nameZh}
+          onLogCurrentShift={handleStampDutyLog}
+          onClose={() => setDutyLogOpen(false)}
+        />
+
+        {/* Layer 3: Sealed Kraft Envelope & Verbatim 1999/2006 Epilogue Letter Modal */}
         <EndingLetterModal
           open={endingLetterOpen}
           onClose={() => setEndingLetterOpen(false)}

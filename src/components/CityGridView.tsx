@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Radio, Mail, X, Crosshair, Volume2, Sparkles } from 'lucide-react';
+import { Radio, Mail, X, Crosshair, Volume2 } from 'lucide-react';
 import {
   CITY_NODES,
   CityNode,
@@ -9,10 +9,19 @@ import {
 import { ClueId } from '../data/clues';
 import { PUBLIC_STATIONS } from '../data/stations';
 import { WORLD_ACTS, WorldActId } from '../data/worldTimeline';
+import {
+  ActId,
+  NODE_LORE,
+  NodeId,
+  TimeLayer,
+  WORLD_ACT_TO_ACT_ID,
+} from '../data/lore';
+import { BlueprintSchematic } from './BlueprintSchematics';
 
 interface CityGridViewProps {
   listenerPos: { x: number; y: number };
   worldAct: WorldActId;
+  timeLayer: TimeLayer;
   discoveredClues: ClueId[];
   onListenerMove: (pos: { x: number; y: number }) => void;
   onTuneToFrequency: (freq: number) => void;
@@ -23,6 +32,7 @@ interface CityGridViewProps {
 export const CityGridView: React.FC<CityGridViewProps> = ({
   listenerPos,
   worldAct,
+  timeLayer,
   discoveredClues,
   onListenerMove,
   onTuneToFrequency,
@@ -31,12 +41,17 @@ export const CityGridView: React.FC<CityGridViewProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [selectedNode, setSelectedNode] = useState<CityNode | null>(null);
+  const [dossierAct, setDossierAct] = useState<ActId>(() => WORLD_ACT_TO_ACT_ID[worldAct]);
   const dragStateRef = useRef<{
     active: boolean;
     moved: boolean;
     startX: number;
     startY: number;
   }>({ active: false, moved: false, startX: 0, startY: 0 });
+
+  useEffect(() => {
+    setDossierAct(WORLD_ACT_TO_ACT_ID[worldAct]);
+  }, [worldAct]);
 
   const reception = useMemo(() => computeSpatialReception(listenerPos), [listenerPos]);
   const actCfg = WORLD_ACTS[worldAct];
@@ -567,121 +582,111 @@ export const CityGridView: React.FC<CityGridViewProps> = ({
         </div>
       </div>
 
-      {/* Landmark District Dossier Drawer Overlay */}
-      {selectedNode && (
-        <div className="absolute inset-x-0 bottom-0 z-30 max-h-[76%] border-t border-[#E05A2B]/60 bg-[#14171A] shadow-[0_-16px_40px_rgba(0,0,0,0.8)]">
-          <div className="flex items-start justify-between border-b border-[#2C3136] px-4 py-2.5">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 font-mono-tech text-[9.5px] text-[#868B90]">
-                <span className="bg-[#E05A2B] px-1.5 py-0.5 font-semibold text-[#111315]">
-                  {selectedNode.code}
-                </span>
-                <span className="truncate">{selectedNode.coords}</span>
+      {/* Cyanotype Engineering Blueprint & 3-Act Landmark Dossier Drawer */}
+      {selectedNode && (() => {
+        const nodeId = selectedNode.id as NodeId;
+        const lore = NODE_LORE[nodeId];
+        const actTabs: Array<{ id: ActId; label: string }> = [
+          { id: 'ACT_I', label: '23:00 落闸' },
+          { id: 'ACT_II', label: '02:00 深冻' },
+          { id: 'ACT_III', label: '04:40 破晓' },
+        ];
+        return (
+          <div
+            data-testid="grid-blueprint-drawer"
+            className="paper-blueprint animate-drawer-up absolute inset-x-0 bottom-0 z-30 flex max-h-[82%] flex-col border-t-2 border-[#7fb0d9] shadow-[0_-18px_48px_rgba(0,0,0,0.85)]"
+          >
+            <div className="flex shrink-0 items-start justify-between border-b border-[#7fb0d9]/35 bg-[#0e273e]/80 px-4 py-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 font-mono-tech text-[9.5px] text-[#9ac6ea]">
+                  <span className="bg-[#e4f0fa] px-1.5 py-0.5 font-bold text-[#102b44]">
+                    {lore.id}
+                  </span>
+                  <span className="truncate">{lore.coordsLabel}</span>
+                </div>
+                <h2 className="mt-1 font-display-ind text-[16px] font-semibold text-[#ffffff]">
+                  {lore.name}
+                  <span className="ml-2 text-[10.5px] font-normal text-[#b8d8f2]">
+                    {lore.subtitle}
+                  </span>
+                </h2>
               </div>
-              <h2 className="mt-1 font-display-ind text-[16px] font-semibold text-[#ECEAE4]">
-                {selectedNode.nameZh}
-                <span className="ml-2 text-[11px] font-normal text-[#868B90]">
-                  {selectedNode.subtitle}
-                </span>
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedNode(null)}
-              aria-label="关闭地标档案卡"
-              className="flex h-8 w-8 shrink-0 items-center justify-center border border-[#2C3136] bg-[#1B1E21] text-[#D8D6D0]"
-            >
-              <X size={14} strokeWidth={1.25} />
-            </button>
-          </div>
-
-          <div className="panel-scroll max-h-[260px] space-y-2.5 overflow-y-auto px-4 py-3 text-[12px] select-text">
-            <div className="grid grid-cols-1 gap-1.5 border border-[#2C3136] bg-[#111315] p-2.5 font-mono-tech text-[10px]">
-              <div className="text-[#868B90]">
-                海拔/结构：<span className="text-[#D8D6D0]">{selectedNode.elevation}</span>
-              </div>
-              <div className="text-[#868B90]">
-                关联频点：<span className="text-[#E05A2B]">{selectedNode.freqNote}</span>
-              </div>
-            </div>
-
-            <div>
-              <p className="font-mono-tech text-[9px] tracking-[0.14em] text-[#868B90]">
-                空间物理态 · PHYSICAL STATE
-              </p>
-              <p className="mt-1 font-serif-prose text-[12.5px] leading-[1.7] text-[#D8D6D0]">
-                {selectedNode.physicalState}
-              </p>
-            </div>
-
-            <div>
-              <p className="font-mono-tech text-[9px] tracking-[0.14em] text-[#868B90]">
-                环境底声 · ACOUSTIC FLOOR
-              </p>
-              <p className="mt-1 font-serif-prose text-[12px] leading-[1.66] text-[#B4B8BC]">
-                {selectedNode.ambientSound}
-              </p>
-            </div>
-
-            <div className="border-l-2 border-[#E05A2B]/70 bg-[#1B1E21] px-2.5 py-2">
-              <p className="font-mono-tech text-[9px] tracking-[0.14em] text-[#E05A2B]">
-                物件毛刺 · ARTIFACT DETAIL
-              </p>
-              <p className="mt-1 font-serif-prose text-[12px] leading-[1.66] text-[#D8D6D0]">
-                {selectedNode.artifactDetail}
-              </p>
-            </div>
-
-            {/* Special NODE-01 West Wall Loose Brick Interactive Discovery */}
-            {selectedNode.directClueId && (
               <button
                 type="button"
-                data-testid="node01-brick-button"
-                onClick={() =>
-                  onDiscoverClue(
-                    selectedNode.directClueId!,
-                    'PANEL 94 西山墙内侧 1.1m 松动灰砖'
-                  )
-                }
-                className={`flex w-full items-center justify-between border px-3 py-2 font-mono-tech text-[10.5px] transition-colors ${
-                  discoveredClues.includes(selectedNode.directClueId)
-                    ? 'border-[#E05A2B]/50 bg-[#E05A2B]/10 text-[#E05A2B]'
-                    : 'border-[#E05A2B] bg-[#E05A2B]/20 text-[#F2EFE9] active:bg-[#E05A2B] active:text-[#111315]'
-                }`}
+                onClick={() => setSelectedNode(null)}
+                aria-label="关闭蓝晒工程简图抽屉"
+                className="flex h-10 w-10 shrink-0 items-center justify-center border border-[#7fb0d9]/50 bg-[#102c45] text-[#e4f0fa]"
               >
-                <span className="flex items-center gap-1.5">
-                  <Sparkles size={12} strokeWidth={1.25} />
-                  <span>
-                    {discoveredClues.includes(selectedNode.directClueId)
-                      ? '已查验松砖暗格 · CLUE-05 (0094) 已入卷宗'
-                      : selectedNode.directCluePrompt}
-                  </span>
-                </span>
-                <span>0094</span>
+                <X size={15} strokeWidth={1.5} />
               </button>
-            )}
-          </div>
+            </div>
 
-          <div className="flex items-center gap-2 border-t border-[#2C3136] bg-[#111315] px-4 py-2.5">
-            <button
-              type="button"
-              onClick={() => onTuneToFrequency(selectedNode.primaryFreq)}
-              className="flex h-9 flex-1 items-center justify-center gap-1.5 border border-[#E05A2B] bg-[#E05A2B] font-mono-tech text-[10.5px] font-semibold text-[#111315]"
-            >
-              <Radio size={12} strokeWidth={1.5} />
-              <span>调频至 {selectedNode.primaryFreq.toFixed(1)} MHz</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenPostcard(selectedNode.postcardId)}
-              className="flex h-9 flex-1 items-center justify-center gap-1.5 border border-[#343A40] bg-[#1B1E21] font-mono-tech text-[10px] text-[#D8D6D0] active:border-[#D8D6D0]"
-            >
-              <Mail size={12} strokeWidth={1.25} />
-              <span className="truncate">{selectedNode.postcardTitle}</span>
-            </button>
+            <div className="panel-scroll flex-1 space-y-3 overflow-y-auto px-3.5 py-3 select-text">
+              {/* Procedural Cyanotype Engineering Blueprint Schematic */}
+              <BlueprintSchematic
+                nodeId={nodeId}
+                timeLayer={timeLayer}
+                discoveredClues={discoveredClues}
+                onDiscoverClue={onDiscoverClue}
+              />
+
+              {/* 3-Act Verbatim Landmark Monologue Tabs */}
+              <div className="border border-[#7fb0d9]/35 bg-[#0e263b]/85 p-2.5">
+                <div className="mb-2 grid grid-cols-3 gap-1">
+                  {actTabs.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setDossierAct(t.id)}
+                      className={`min-h-[32px] border font-mono-tech text-[9.5px] transition-colors ${
+                        dossierAct === t.id
+                          ? 'border-[#e4f0fa] bg-[#e4f0fa] font-bold text-[#102b44]'
+                          : 'border-[#4a7aa1]/60 bg-[#12324d] text-[#b8d8f2]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="font-serif-prose text-[12.5px] leading-[1.76] text-[#eef6fd]">
+                  {lore.acts[dossierAct]}
+                </p>
+
+                {/* 2006 Old Zheng Red Pencil Note (visible in ARCHIVE time layer or previewable) */}
+                {timeLayer === 'ARCHIVE' && (
+                  <div className="mt-2.5 border-t border-dashed border-[#f06e4a]/50 pt-2">
+                    <div className="font-mono-tech text-[8.5px] font-semibold tracking-[0.1em] text-[#f08b6a]">
+                      2006 红铅笔批注 // ARCHIVE LAYER
+                    </div>
+                    <p className="pencil-red-dark mt-1 text-[12px] leading-[1.72]">
+                      {lore.archiveNote2006}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2 border-t border-[#7fb0d9]/35 bg-[#0e273e] px-3.5 py-2.5">
+              <button
+                type="button"
+                onClick={() => onTuneToFrequency(lore.freq ?? selectedNode.primaryFreq)}
+                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 border border-[#E05A2B] bg-[#E05A2B] font-mono-tech text-[10.5px] font-semibold text-[#111315]"
+              >
+                <Radio size={12} strokeWidth={1.5} />
+                <span>调频至 {(lore.freq ?? selectedNode.primaryFreq).toFixed(1)} MHz</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPostcard(selectedNode.postcardId)}
+                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 border border-[#7fb0d9]/60 bg-[#133552] font-mono-tech text-[10px] text-[#e4f0fa]"
+              >
+                <Mail size={12} strokeWidth={1.35} />
+                <span className="truncate">查阅关联 QSL 卡</span>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

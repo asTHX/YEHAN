@@ -1,5 +1,6 @@
 import { Station, STATIONS, VisualizerMode } from '../data/stations';
 import { WorldActId } from '../data/worldTimeline';
+import { AudioMixPreset, DEFAULT_AUDIO_MIX, WeatherSeed } from '../data/lore';
 import { computeSignalMetrics } from '../utils/radioMath';
 
 export interface BoundAudioMeta {
@@ -79,6 +80,15 @@ class ShortwaveRadioEngine {
   private spatialFactor = 1.0;
   private industrialHum = 0;
   private worldAct: WorldActId = 'act2';
+
+  // Rooftop outdoor soundscape layer (wind + radiator knock + eaves drip + distant freight horn)
+  private outdoorSource: AudioBufferSourceNode | null = null;
+  private outdoorFilter: BiquadFilterNode | null = null;
+  private outdoorGain: GainNode | null = null;
+  private weatherSeed: WeatherSeed = 'NW_BLOWING';
+  private mixPreset: AudioMixPreset = { ...DEFAULT_AUDIO_MIX };
+  private narrowbandNR = 0.2; // 0 = wide, 1 = tight narrowband noise reduction for 94.0 MHz
+  private outdoorTickCount = 0;
 
   // Per-station local MP3 bindings
   private boundTracks = new Map<string, BoundChannelNodes>();
@@ -360,6 +370,28 @@ class ShortwaveRadioEngine {
 
     this.humOsc = humOsc;
     this.humGain = humGain;
+
+    // Layer 3: Rooftop Outdoor Soundscape Bed (filtered nocturnal wind)
+    const outdoorSource = ctx.createBufferSource();
+    outdoorSource.buffer = this.noiseBuffer;
+    outdoorSource.loop = true;
+
+    const outdoorFilter = ctx.createBiquadFilter();
+    outdoorFilter.type = 'bandpass';
+    outdoorFilter.frequency.value = 310;
+    outdoorFilter.Q.value = 2.4;
+
+    const outdoorGain = ctx.createGain();
+    outdoorGain.gain.value = 0.02;
+
+    outdoorSource.connect(outdoorFilter);
+    outdoorFilter.connect(outdoorGain);
+    outdoorGain.connect(dest);
+    outdoorSource.start();
+
+    this.outdoorSource = outdoorSource;
+    this.outdoorFilter = outdoorFilter;
+    this.outdoorGain = outdoorGain;
   }
 
   private setupAmbientDrone(ctx: AudioContext, dest: AudioNode): void {
@@ -449,6 +481,12 @@ class ShortwaveRadioEngine {
         const stepDur = this.getStepDuration(this.currentStationId);
         this.nextNoteTime += stepDur;
         this.stepCount = (this.stepCount + 1) % 64;
+      }
+
+      // Periodic rooftop outdoor soundscape foley (wind gusts, radiator knock, eaves drip, distant horn)
+      this.outdoorTickCount = (this.outdoorTickCount + 1) % 120;
+      if (this.mixPreset.outdoorVol > 0.05 && this.outdoorTickCount % 29 === 0) {
+        this.triggerOutdoorFoley(now + 0.04);
       }
     }, 85);
   }
@@ -960,22 +998,27 @@ class ShortwaveRadioEngine {
     const staticAmount = 1 - signal;
     // Attenuate static & hiss by 85% when reading Postcards or browsing Archive
     const bgNoiseMult = this.backgroundTabMode ? 0.15 : 1.0;
+    const isNear94 = Math.abs(this.currentFreq - 94.0) < 0.55;
+    // Narrowband NR slider reduces static noise sharply near 94.0 MHz while keeping pulses crystal clear
+    const nrNoiseMult = isNear94 ? 1 - this.narrowbandNR * 0.78 : 1 - this.narrowbandNR * 0.3;
+    const userStaticMult = this.mixPreset.staticVol * 1.85;
 
     if (this.staticGain && this.staticFilter) {
       const baseStatic = this.staticEnabled
         ? 0.011 + Math.pow(staticAmount, 1.3) * 0.2
         : Math.pow(staticAmount, 1.55) * 0.06;
-      const targetStatic = baseStatic * bgNoiseMult;
+      const targetStatic = baseStatic * bgNoiseMult * nrNoiseMult * userStaticMult;
       this.staticGain.gain.setTargetAtTime(targetStatic, now, 0.065);
       this.staticFilter.frequency.setTargetAtTime(
-        this.backgroundTabMode ? 680 : 880 + staticAmount * 1150,
+        this.backgroundTabMode ? 680 : isNear94 ? 950 - this.narrowbandNR * 420 : 880 + staticAmount * 1150,
         now,
         0.08
       );
+      this.staticFilter.Q.setTargetAtTime(isNear94 ? 0.9 + this.narrowbandNR * 4.5 : 0.72, now, 0.08);
     }
 
     if (this.hissGain) {
-      const targetHiss = (this.staticEnabled ? 0.008 : 0) * bgNoiseMult;
+      const targetHiss = (this.staticEnabled ? 0.008 : 0) * bgNoiseMult * nrNoiseMult * userStaticMult;
       this.hissGain.gain.setTargetAtTime(targetHiss, now, 0.09);
     }
 
@@ -992,7 +1035,7 @@ class ShortwaveRadioEngine {
         this.heteroOsc.frequency.setTargetAtTime(safeHz, now, 0.035);
         this.heteroFilter.frequency.setTargetAtTime(Math.min(840, safeHz + 120), now, 0.04);
         const proximity = Math.sin(Math.min(1, metrics.signal) * Math.PI);
-        const whistleGain = (this.staticEnabled ? 0.022 : 0.01) * Math.max(0.15, proximity);
+        const whistleGain = (this.staticEnabled ? 0.022 : 0.01) * Math.max(0.15, proximity) * nrNoiseMult;
         this.heteroGain.gain.setTargetAtTime(whistleGain, now, 0.05);
       } else {
         this.heteroGain.gain.setTargetAtTime(0, now, 0.14);
@@ -1002,6 +1045,7 @@ class ShortwaveRadioEngine {
     const activeStation = metrics.nearestStation;
     const activeBound = activeStation ? this.boundTracks.get(activeStation.id) : undefined;
     const useInternalScore = !activeBound;
+    const stationLayerMult = this.mixPreset.stationVol * 1.28;
 
     if (activeStation && this.droneOscs.length === 3 && this.droneFilter && this.droneLfo && this.droneGain) {
       this.droneOscs[0].frequency.setTargetAtTime(activeStation.drone.rootHz, now, 0.25);
@@ -1014,18 +1058,40 @@ class ShortwaveRadioEngine {
       const effectiveBedSignal = this.backgroundTabMode
         ? Math.max(0.45, signal * this.spatialFactor)
         : signal * this.spatialFactor;
-      const targetDroneGain = useInternalScore ? Math.pow(effectiveBedSignal, 1.7) * 0.17 : 0;
+      const targetDroneGain = useInternalScore ? Math.pow(effectiveBedSignal, 1.7) * 0.17 * stationLayerMult : 0;
       this.droneGain.gain.setTargetAtTime(targetDroneGain, now, 0.14);
     }
 
     if (this.humGain) {
-      const targetHum = this.muted || this.poweredOff ? 0 : this.industrialHum * 0.048;
+      const targetHum = this.muted || this.poweredOff ? 0 : this.industrialHum * 0.048 * this.mixPreset.outdoorVol * 2;
       this.humGain.gain.setTargetAtTime(targetHum, now, 0.18);
+    }
+
+    if (this.outdoorGain && this.outdoorFilter) {
+      const windMult =
+        this.weatherSeed === 'NW_BLOWING'
+          ? 1.35
+          : this.weatherSeed === 'DRY_FREEZE'
+            ? 0.65
+            : this.weatherSeed === 'DAWN_THAW'
+              ? 0.85
+              : 0.35;
+      const outdoorTarget =
+        this.muted || this.poweredOff
+          ? 0
+          : this.mixPreset.outdoorVol * 0.11 * windMult * (this.backgroundTabMode ? 0.55 : 1);
+      this.outdoorGain.gain.setTargetAtTime(outdoorTarget, now, 0.22);
+      const centerHz =
+        this.weatherSeed === 'NW_BLOWING' ? 380 : this.weatherSeed === 'DRY_FREEZE' ? 540 : 250;
+      this.outdoorFilter.frequency.setTargetAtTime(centerHz, now, 0.3);
     }
 
     if (this.musicBus) {
       const spatialMod = 0.55 + this.spatialFactor * 0.45;
-      const targetMusicGain = useInternalScore ? Math.pow(signal, 1.65) * 0.85 * spatialMod : 0;
+      const nrBoost = isNear94 ? 1 + this.narrowbandNR * 0.45 : 1;
+      const targetMusicGain = useInternalScore
+        ? Math.pow(signal, 1.65) * 0.85 * spatialMod * stationLayerMult * nrBoost
+        : 0;
       this.musicBus.gain.setTargetAtTime(targetMusicGain, now, 0.12);
     }
 
@@ -1104,6 +1170,175 @@ class ShortwaveRadioEngine {
    */
   public setWorldAct(act: WorldActId): void {
     this.worldAct = act;
+  }
+
+  /**
+   * Sets the 3-layer independent soundscape mix (station / static / rooftop outdoor).
+   */
+  public setAudioMix(mix: AudioMixPreset): void {
+    this.mixPreset = {
+      stationVol: Math.max(0, Math.min(1, mix.stationVol)),
+      staticVol: Math.max(0, Math.min(1, mix.staticVol)),
+      outdoorVol: Math.max(0, Math.min(1, mix.outdoorVol)),
+    };
+    this.applyTuningState();
+  }
+
+  /**
+   * Sets active meteorological seed modulating rooftop outdoor wind, radiator knocks, drips, and horns.
+   */
+  public setWeatherSeed(seed: WeatherSeed): void {
+    this.weatherSeed = seed;
+    this.applyTuningState();
+  }
+
+  /**
+   * Sets narrowband bandwidth / noise-reduction level [0..1] for 94.0 MHz weak-signal decoding.
+   */
+  public setNarrowbandFilter(level: number): void {
+    this.narrowbandNR = Math.max(0, Math.min(1, level));
+    this.applyTuningState();
+  }
+
+  private triggerOutdoorFoley(time: number): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.poweredOff) return;
+    const vol = this.mixPreset.outdoorVol * 0.14;
+    if (vol < 0.005) return;
+
+    if (this.weatherSeed === 'DAWN_THAW') {
+      // Eaves thaw water drop
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1120 + Math.random() * 260, time);
+      osc.frequency.exponentialRampToValueAtTime(1680, time + 0.038);
+      g.gain.setValueAtTime(0.0001, time);
+      g.gain.linearRampToValueAtTime(vol * 0.55, time + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + 0.065);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(time);
+      osc.stop(time + 0.08);
+    } else if (this.weatherSeed === 'DRY_FREEZE' && this.outdoorTickCount % 58 === 0) {
+      // Distant industrial freight horn through crisp cold air
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(146.8, time);
+      lp.type = 'lowpass';
+      lp.frequency.value = 340;
+      g.gain.setValueAtTime(0.0001, time);
+      g.gain.linearRampToValueAtTime(vol * 0.35, time + 0.25);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + 1.45);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(time);
+      osc.stop(time + 1.5);
+    } else {
+      // Cast-iron radiator pipe knock
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, time);
+      osc.frequency.exponentialRampToValueAtTime(165, time + 0.045);
+      g.gain.setValueAtTime(0.0001, time);
+      g.gain.linearRampToValueAtTime(vol * 0.45, time + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(time);
+      osc.stop(time + 0.11);
+    }
+  }
+
+  /**
+   * Plays a brief synthesized cassette playback burst at 0.5x / 1x / 2x tape speed.
+   * For 94.0 MHz clips at 0.5x, produces unmistakable deep half-speed cipher pulses.
+   */
+  public playTapeClip(frequency: number, speed: 0.5 | 1 | 2): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.poweredOff) return;
+    const now = this.ctx.currentTime;
+    const isDark94 = Math.abs(frequency - 94.0) < 0.2;
+    const notes = isDark94
+      ? [246.94, 220.0, 293.66, 220.0, 246.94]
+      : [196.0, 220.0, 261.63, 220.0];
+    const stepDur = (isDark94 ? 0.26 : 0.22) / speed;
+
+    notes.forEach((baseHz, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + i * stepDur;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = isDark94 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(baseHz * speed, t);
+      lp.type = 'lowpass';
+      lp.frequency.value = isDark94 ? 620 * speed : 980;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + stepDur * 0.85);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + stepDur);
+    });
+  }
+
+  /**
+   * Tactile kraft paper tear sound when opening the sealed 1999 finale envelope.
+   */
+  public playPaperTear(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.poweredOff) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.28;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const p = i / len;
+      const env = Math.sin(p * Math.PI) * (0.65 + 0.35 * Math.sin(p * 42));
+      data[i] = (Math.random() * 2 - 1) * env * 0.55;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1400, now);
+    bp.frequency.linearRampToValueAtTime(2900, now + dur);
+    bp.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  /**
+   * 05:00 Sign-Off Ritual: smooth 550ms audio fade-out + short mechanical relay drop.
+   */
+  public playSignOffRelay(): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.14);
+    }
+    // Mechanical breaker relay clack at +0.42s
+    const click = this.ctx.createOscillator();
+    const clickG = this.ctx.createGain();
+    click.type = 'square';
+    click.frequency.setValueAtTime(920, now + 0.42);
+    click.frequency.exponentialRampToValueAtTime(120, now + 0.46);
+    clickG.gain.setValueAtTime(0.12, now + 0.42);
+    clickG.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+    click.connect(clickG);
+    clickG.connect(this.ctx.destination);
+    click.start(now + 0.42);
+    click.stop(now + 0.5);
   }
 
   private playSoftStandbyTick(time: number): void {
@@ -1477,6 +1712,7 @@ class ShortwaveRadioEngine {
     try {
       this.staticSource?.stop();
       this.hissSource?.stop();
+      this.outdoorSource?.stop();
       this.heteroOsc?.stop();
       this.humOsc?.stop();
       this.droneLfo?.stop();

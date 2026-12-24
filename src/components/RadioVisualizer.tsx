@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { VisualizerMode } from '../data/stations';
 import { WORLD_ACTS, WorldActId } from '../data/worldTimeline';
+import { TimeLayer, WEATHER_SEEDS, WeatherSeed } from '../data/lore';
 import { radioEngine } from '../audio/radioEngine';
 import { getFilmGrainDataUrl } from '../utils/grainTexture';
 
@@ -12,6 +13,9 @@ interface RadioVisualizerProps {
   parallaxX: number; // -1..1
   parallaxY: number; // -1..1
   worldAct: WorldActId;
+  weatherSeed?: WeatherSeed;
+  timeLayer?: TimeLayer;
+  narrowbandNR?: number; // 0..1 narrowband noise reduction on 94.0
   allCluesSolved?: boolean;
 }
 
@@ -103,6 +107,9 @@ export const RadioVisualizer: React.FC<RadioVisualizerProps> = ({
   parallaxX,
   parallaxY,
   worldAct,
+  weatherSeed = 'NW_BLOWING',
+  timeLayer = 'LIVE',
+  narrowbandNR = 0,
   allCluesSolved = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -115,6 +122,9 @@ export const RadioVisualizer: React.FC<RadioVisualizerProps> = ({
     parallaxX,
     parallaxY,
     worldAct,
+    weatherSeed,
+    timeLayer,
+    narrowbandNR,
     allCluesSolved,
     smoothPx: 0,
     smoothPy: 0,
@@ -131,8 +141,22 @@ export const RadioVisualizer: React.FC<RadioVisualizerProps> = ({
     stateRef.current.parallaxX = parallaxX;
     stateRef.current.parallaxY = parallaxY;
     stateRef.current.worldAct = worldAct;
+    stateRef.current.weatherSeed = weatherSeed;
+    stateRef.current.timeLayer = timeLayer;
+    stateRef.current.narrowbandNR = narrowbandNR;
     stateRef.current.allCluesSolved = allCluesSolved;
-  }, [mode, signal, isLocked, parallaxX, parallaxY, worldAct, allCluesSolved]);
+  }, [
+    mode,
+    signal,
+    isLocked,
+    parallaxX,
+    parallaxY,
+    worldAct,
+    weatherSeed,
+    timeLayer,
+    narrowbandNR,
+    allCluesSolved,
+  ]);
 
   useEffect(() => {
     if (lockFlashNonce > 0) {
@@ -1786,55 +1810,64 @@ export const RadioVisualizer: React.FC<RadioVisualizerProps> = ({
       }
       ctx.restore();
 
-      // Global atmospheric snow/frost wind overlay modulated by active Three-Act snowDensity
+      // Global atmospheric snow/frost wind overlay modulated by active Three-Act + WeatherSeed
       const activeAct = WORLD_ACTS[st.worldAct];
+      const wCfg = WEATHER_SEEDS[st.weatherSeed];
       if (st.mode === 'night-shift' || st.mode === 'after-lights' || st.mode === 'rail-signal') {
-        const extraFlakes = Math.floor(activeAct.snowDensity * 34);
+        const extraFlakes = Math.min(72, Math.floor(activeAct.snowDensity * 34 * wCfg.snowMultiplier));
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.strokeStyle =
-          activeAct.skyMode === 'deep-freeze'
-            ? 'rgba(216, 224, 232, 0.24)'
-            : activeAct.skyMode === 'pre-dawn'
-              ? 'rgba(176, 198, 206, 0.14)'
-              : 'rgba(216, 214, 208, 0.16)';
-        ctx.lineWidth = activeAct.skyMode === 'deep-freeze' ? 1.05 : 0.8;
-        const windDx = activeAct.windKmh * 0.68;
+          st.weatherSeed === 'NW_BLOWING'
+            ? 'rgba(226, 232, 238, 0.30)'
+            : st.weatherSeed === 'DAWN_THAW'
+              ? 'rgba(176, 198, 206, 0.22)'
+              : activeAct.skyMode === 'deep-freeze'
+                ? 'rgba(216, 224, 232, 0.24)'
+                : 'rgba(216, 214, 208, 0.16)';
+        ctx.lineWidth = st.weatherSeed === 'NW_BLOWING' ? 1.15 : 0.85;
+        const windDx = activeAct.windKmh * (0.45 + wCfg.windIntensity * 1.15);
         ctx.beginPath();
         for (let i = 0; i < extraFlakes; i++) {
-          const sx = ((i * 97.3 + elapsed * (54 + activeAct.windKmh * 2.4)) % (width + 40)) - 20;
-          const sy = ((i * 53.7 + elapsed * (42 + (i % 5) * 14)) % (height + 20)) - 10;
+          const sx =
+            ((i * 97.3 + elapsed * (42 + activeAct.windKmh * (1.2 + wCfg.windIntensity * 2.1))) %
+              (width + 40)) -
+            20;
+          const sy = ((i * 53.7 + elapsed * (40 + (i % 5) * 14)) % (height + 20)) - 10;
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx - windDx * 0.35, sy + 5.5);
+          ctx.lineTo(sx - windDx * 0.42, sy + (st.weatherSeed === 'NW_BLOWING' ? 3.2 : 5.5));
         }
         ctx.stroke();
         ctx.restore();
       }
 
-      // 94.0 MHz Act Status Micro-Tag (STANDBY // 02:17 vs ACTIVE TX vs DECRYPTED // 0094)
+      // 94.0 MHz Act Status + Narrowband Filter Clarity Readout
       if (st.mode === 'number-station' && st.isLocked) {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const nrActive = st.narrowbandNR >= 0.72;
         const tagText =
           st.allCluesSolved
-            ? 'DECRYPTED // 0094 · 终章信盒已解封'
-            : st.worldAct === 'act1'
-              ? 'STANDBY // 02:17 定时发报待机中'
-              : st.worldAct === 'act2'
-                ? 'TX 02:17 // 0407·1119·0420·4073·0094'
-                : '04:40 END TX // 压差回稳 0.451 MPa';
+            ? 'DECRYPTED // 0094 · 密封牛皮纸档案已解封'
+            : nrActive
+              ? 'NR LOCK // 0407·1119·0420·4073·0094 · PANEL 0094 在线'
+              : st.worldAct === 'act1'
+                ? 'STANDBY // 02:17 定时发报待机中'
+                : st.worldAct === 'act2'
+                  ? 'TX 02:17 // 调高窄带滤波 NR 滤除杂波'
+                  : '04:40 END TX // 压差回稳安全线内';
         ctx.font = '600 8.5px "IBM Plex Mono", monospace';
-        const tw = ctx.measureText(tagText).width + 14;
-        ctx.fillStyle = 'rgba(10, 12, 14, 0.86)';
+        const tw = Math.min(width - 28, ctx.measureText(tagText).width + 14);
+        ctx.fillStyle = 'rgba(10, 12, 14, 0.88)';
         ctx.fillRect(14, height - 102, tw, 16);
         ctx.strokeStyle =
-          st.allCluesSolved || st.worldAct === 'act2'
-            ? 'rgba(224, 90, 43, 0.72)'
+          nrActive || st.allCluesSolved || st.worldAct === 'act2'
+            ? 'rgba(224, 90, 43, 0.78)'
             : 'rgba(134, 139, 144, 0.45)';
         ctx.lineWidth = 0.8;
         ctx.strokeRect(14, height - 102, tw, 16);
-        ctx.fillStyle = st.allCluesSolved || st.worldAct === 'act2' ? '#E05A2B' : '#A8B0B6';
-        ctx.fillText(tagText, 21, height - 91);
+        ctx.fillStyle = nrActive || st.allCluesSolved || st.worldAct === 'act2' ? '#E05A2B' : '#A8B0B6';
+        ctx.fillText(tagText, 21, height - 91, width - 42);
         ctx.restore();
       }
 
@@ -1877,6 +1910,12 @@ export const RadioVisualizer: React.FC<RadioVisualizerProps> = ({
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 opacity-42"
           style={{ backgroundImage: `url(${grainUrl})`, backgroundRepeat: 'repeat' }}
+        />
+      )}
+      {timeLayer === 'ARCHIVE' && (
+        <div
+          aria-hidden="true"
+          className="archive-layer-grain pointer-events-none absolute inset-0"
         />
       )}
       <div aria-hidden="true" className="crt-scanlines pointer-events-none absolute inset-0 opacity-70" />

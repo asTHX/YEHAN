@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Radio, PhoneCall, FileText, Eraser, Check, LockOpen } from 'lucide-react';
+import { X, Radio, PhoneCall, FileText, Eraser, Check, LockOpen, AlertCircle } from 'lucide-react';
 import { Station } from '../data/stations';
 import {
   NIGHT_TELEMETRY_CURVE,
@@ -9,6 +9,15 @@ import {
   WORLD_ACTS,
   WorldActId,
 } from '../data/worldTimeline';
+import {
+  NODE_LORE,
+  RELAY_WORLD_FOOTNOTE,
+  STATION_PRIMARY_NODE,
+  TimeLayer,
+  WEATHER_SEEDS,
+  WeatherSeed,
+  WORLD_ACT_TO_ACT_ID,
+} from '../data/lore';
 import { ClueId } from '../data/clues';
 import { formatFrequency } from '../utils/radioMath';
 
@@ -16,6 +25,8 @@ interface BroadcastDrawerProps {
   open: boolean;
   station: Station;
   worldAct: WorldActId;
+  weatherSeed: WeatherSeed;
+  timeLayer: TimeLayer;
   discoveredClues: ClueId[];
   activeParagraphIndex: number;
   onSelectAct: (act: WorldActId) => void;
@@ -26,8 +37,7 @@ interface BroadcastDrawerProps {
 }
 
 /**
- * Interactive Finger-Wipe Redacted Archive Strip.
- * Swipe pointer/finger across the charcoal ink bar (or tap to scrub) to reveal classified text & unlock clue.
+ * Interactive Finger-Wipe Redacted Archive Strip on Aged Thermal Receipt Paper.
  */
 const RedactedWipeStrip: React.FC<{
   segment: RedactedSegment;
@@ -66,7 +76,6 @@ const RedactedWipeStrip: React.FC<{
     e.currentTarget.setPointerCapture(e.pointerId);
     draggingRef.current = true;
     lastXRef.current = e.clientX;
-    // Also advance slightly on tap so keyboard/tap users can scrub comfortably
     advanceWipe(28);
   };
 
@@ -88,18 +97,18 @@ const RedactedWipeStrip: React.FC<{
   return (
     <div
       data-testid={`redacted-${segment.clueId}`}
-      className={`border p-3 transition-colors ${
+      className={`border p-2.5 transition-colors ${
         isRevealed
-          ? 'border-[#E05A2B]/65 bg-[#191C1F]'
-          : 'border-[#343A40] bg-[#111315]'
+          ? 'border-[#b5361d]/65 bg-[#f4eee0]'
+          : 'border-[#9c917d] bg-[#e4dcc8]'
       }`}
     >
-      <div className="mb-2 flex items-center justify-between font-mono-tech text-[9.5px]">
-        <span className="flex items-center gap-1.5 tracking-[0.12em] text-[#E05A2B]">
-          {isRevealed ? <Check size={11} strokeWidth={1.5} /> : <Eraser size={11} strokeWidth={1.25} />}
+      <div className="mb-1.5 flex items-center justify-between font-mono-tech text-[9px]">
+        <span className="flex items-center gap-1.5 font-semibold tracking-[0.1em] text-[#b5361d]">
+          {isRevealed ? <Check size={11} strokeWidth={1.6} /> : <Eraser size={11} strokeWidth={1.4} />}
           <span>{segment.label}</span>
         </span>
-        <span className={isRevealed ? 'text-[#E05A2B]' : 'text-[#868B90]'}>
+        <span className={isRevealed ? 'font-semibold text-[#b5361d]' : 'text-[#5b5347]'}>
           {isRevealed ? `${segment.clueId} 已显影` : `擦拭进度 ${Math.round(wipePct)}%`}
         </span>
       </div>
@@ -119,29 +128,27 @@ const RedactedWipeStrip: React.FC<{
           }
         }}
         style={{ touchAction: 'none' }}
-        className="relative min-h-[62px] cursor-ew-resize overflow-hidden border border-[#2C3136] bg-[#0D0F11] px-3 py-2.5 select-none"
+        className="relative min-h-[58px] cursor-ew-resize overflow-hidden border border-[#8e826d] bg-[#faf5e8] px-3 py-2 select-none"
       >
-        {/* Underlying classified text */}
         <p
-          className={`font-serif-prose text-[12.5px] leading-[1.7] transition-opacity duration-300 ${
-            isRevealed ? 'text-[#ECEAE4] opacity-100' : 'text-[#D8D6D0] opacity-40'
+          className={`font-serif-prose text-[12px] leading-[1.68] transition-opacity duration-300 ${
+            isRevealed ? 'text-[#1c1a17] opacity-100' : 'text-[#3a342c] opacity-30'
           }`}
         >
           {segment.revealedText}
         </p>
 
-        {/* Charcoal ink redaction mask sliding/fading away as user wipes */}
         {!isRevealed && (
           <div
             aria-hidden="true"
-            className="absolute inset-0 flex flex-col items-center justify-center bg-[#090A0C] transition-all duration-100"
+            className="absolute inset-0 flex flex-col items-center justify-center bg-[#23211e] transition-all duration-100"
             style={{
               clipPath: `inset(0 0 0 ${wipePct.toFixed(0)}%)`,
               backgroundImage:
-                'repeating-linear-gradient(-45deg, #16191D 0px, #16191D 4px, #090A0C 4px, #090A0C 8px)',
+                'repeating-linear-gradient(-45deg, #2d2b27 0px, #2d2b27 4px, #1d1c19 4px, #1d1c19 8px)',
             }}
           >
-            <span className="border border-[#343A40] bg-[#111315]/95 px-2.5 py-1 font-mono-tech text-[9.5px] tracking-[0.12em] text-[#C4C8CC]">
+            <span className="border border-[#5a544a] bg-[#161513]/95 px-2.5 py-1 font-mono-tech text-[9px] tracking-[0.1em] text-[#e5dec9]">
               ← {segment.coverHint} →
             </span>
           </div>
@@ -152,12 +159,16 @@ const RedactedWipeStrip: React.FC<{
 };
 
 /**
- * Pure math-plotted SVG dual telemetry mini-chart:
- * Night Temperature (-10°C..-18°C) + Heating Main Delta-P (0.485..0.420 MPa danger line).
+ * Thermal-paper printed SVG dual telemetry curve with clickable red-circled 0.420 MPa redline breach (CLUE-03).
  */
-const NightTelemetryChart: React.FC<{ activeIndex: number }> = ({ activeIndex }) => {
+const ThermalPressureChart: React.FC<{
+  activeIndex: number;
+  tempOffsetC: number;
+  clue0420Found: boolean;
+  onInspectRedline: () => void;
+}> = ({ activeIndex, tempOffsetC, clue0420Found, onInspectRedline }) => {
   const w = 316;
-  const h = 88;
+  const h = 94;
   const padL = 26;
   const padR = 12;
   const padT = 12;
@@ -168,7 +179,8 @@ const NightTelemetryChart: React.FC<{ activeIndex: number }> = ({ activeIndex })
   const xAt = (idx: number) =>
     padL + (idx / (NIGHT_TELEMETRY_CURVE.length - 1)) * plotW;
   const tempY = (tempC: number) => {
-    const norm = (tempC - -18) / (-9.5 - -18);
+    const adjusted = tempC + tempOffsetC * 0.45;
+    const norm = (adjusted - -22) / (-6 - -22);
     return padT + (1 - Math.max(0, Math.min(1, norm))) * plotH;
   };
   const pressY = (p: number) => {
@@ -180,19 +192,21 @@ const NightTelemetryChart: React.FC<{ activeIndex: number }> = ({ activeIndex })
   const pressPts = NIGHT_TELEMETRY_CURVE.map((pt, i) => `${xAt(i).toFixed(1)},${pressY(pt.pressureMpa).toFixed(1)}`).join(' ');
   const dangerY = pressY(PRESSURE_DANGER_LINE);
   const activePt = NIGHT_TELEMETRY_CURVE[activeIndex] ?? NIGHT_TELEMETRY_CURVE[0];
+  // Index 3 = 02:00 breach point (0.422 MPa right on redline)
+  const breachX = xAt(3);
+  const breachY = pressY(NIGHT_TELEMETRY_CURVE[3].pressureMpa);
 
   return (
-    <div className="border border-[#2C3136] bg-[#111315] p-2.5">
-      <div className="mb-1.5 flex items-center justify-between font-mono-tech text-[9px] tracking-[0.1em]">
-        <span className="text-[#868B90]">夜间气温 &amp; 主干管供暖压差实测曲线</span>
-        <div className="flex items-center gap-2.5">
-          <span className="text-[#7BA7B5]">● 气温 {activePt.tempC.toFixed(1)}°C</span>
-          <span className="text-[#E05A2B]">● 压差 {activePt.pressureMpa.toFixed(3)}</span>
+    <div className="border border-[#9e937f] bg-[#f4eee0] p-2.5">
+      <div className="mb-1.5 flex items-center justify-between font-mono-tech text-[9px] tracking-[0.06em]">
+        <span className="font-semibold text-[#2a2722]">热敏自记曲线 · 气温 &amp; 二号回水管压差</span>
+        <div className="flex items-center gap-2">
+          <span className="text-[#21578a]">● {(activePt.tempC + tempOffsetC * 0.45).toFixed(1)}°C</span>
+          <span className="font-bold text-[#b5361d]">● {activePt.pressureMpa.toFixed(3)}</span>
         </div>
       </div>
 
-      <svg viewBox={`0 0 ${w} ${h}`} className="block w-full" aria-label="夜间气温与供暖压差折线图">
-        {/* Horizontal reference lines */}
+      <svg viewBox={`0 0 ${w} ${h}`} className="block w-full" aria-label="热敏纸气温与供暖压差曲线图">
         {[0, 0.5, 1].map((r, i) => (
           <line
             key={i}
@@ -200,7 +214,7 @@ const NightTelemetryChart: React.FC<{ activeIndex: number }> = ({ activeIndex })
             y1={padT + r * plotH}
             x2={w - padR}
             y2={padT + r * plotH}
-            stroke="#24292E"
+            stroke="#c5baa4"
             strokeWidth="0.7"
           />
         ))}
@@ -211,76 +225,111 @@ const NightTelemetryChart: React.FC<{ activeIndex: number }> = ({ activeIndex })
           y1={dangerY}
           x2={w - padR}
           y2={dangerY}
-          stroke="#E05A2B"
-          strokeOpacity="0.65"
-          strokeWidth="0.9"
-          strokeDasharray="3 3"
+          stroke="#b5361d"
+          strokeWidth="1.05"
+          strokeDasharray="3 2.5"
         />
         <text
           x={w - padR - 2}
-          y={dangerY - 2.5}
+          y={dangerY - 3}
           textAnchor="end"
-          fill="#E05A2B"
-          fontSize="6.5"
+          fill="#b5361d"
+          fontSize="6.8"
+          fontWeight="700"
           fontFamily="IBM Plex Mono, monospace"
         >
-          红线 0.420 MPa
+          红线 0.420 MPa 勿越
         </text>
 
-        {/* Temperature curve (cold steel-cyan) */}
+        {/* Temperature curve */}
         <polyline
           points={tempPts}
           fill="none"
-          stroke="#7BA7B5"
+          stroke="#21578a"
           strokeWidth="1.35"
-          strokeOpacity="0.82"
+          strokeOpacity="0.85"
         />
 
-        {/* Heating pressure delta-P curve (sodium orange) */}
+        {/* Pressure delta-P curve */}
         <polyline
           points={pressPts}
           fill="none"
-          stroke="#E05A2B"
+          stroke="#22201d"
           strokeWidth="1.5"
         />
 
-        {/* Active act vertical cursor & points */}
+        {/* Hand-drawn red pencil circle around 02:00 0.420 MPa threshold breach */}
+        <g
+          onClick={onInspectRedline}
+          className="cursor-pointer"
+        >
+          <ellipse
+            cx={breachX}
+            cy={breachY}
+            rx="11"
+            ry="8"
+            fill="rgba(181,54,29,0.08)"
+            stroke="#b5361d"
+            strokeWidth="1.3"
+            transform={`rotate(-8 ${breachX} ${breachY})`}
+          />
+        </g>
+
+        {/* Active act vertical cursor */}
         <line
           x1={xAt(activeIndex)}
           y1={padT - 2}
           x2={xAt(activeIndex)}
           y2={padT + plotH}
-          stroke="#D8D6D0"
-          strokeOpacity="0.32"
+          stroke="#5e564a"
+          strokeOpacity="0.45"
           strokeWidth="0.8"
           strokeDasharray="2 2"
         />
-        <circle cx={xAt(activeIndex)} cy={tempY(activePt.tempC)} r="2.7" fill="#7BA7B5" />
-        <circle cx={xAt(activeIndex)} cy={pressY(activePt.pressureMpa)} r="3.1" fill="#E05A2B" />
+        <circle cx={xAt(activeIndex)} cy={tempY(activePt.tempC)} r="2.7" fill="#21578a" />
+        <circle cx={xAt(activeIndex)} cy={pressY(activePt.pressureMpa)} r="3.1" fill="#b5361d" />
 
-        {/* X-axis hour ticks */}
         {NIGHT_TELEMETRY_CURVE.map((pt, i) => (
           <text
             key={pt.hourLabel}
             x={xAt(i)}
             y={h - 4}
             textAnchor="middle"
-            fill={i === activeIndex ? '#ECEAE4' : '#6E747A'}
+            fill={i === activeIndex ? '#1c1a17' : '#6c6457'}
             fontSize="7"
+            fontWeight={i === activeIndex ? '700' : '400'}
             fontFamily="IBM Plex Mono, monospace"
           >
             {pt.hourLabel}
           </text>
         ))}
-
-        {/* Y-axis min/max labels */}
-        <text x="2" y={padT + 4} fill="#6E747A" fontSize="6.5" fontFamily="IBM Plex Mono, monospace">
+        <text x="2" y={padT + 4} fill="#6c6457" fontSize="6.5" fontFamily="IBM Plex Mono, monospace">
           0.50
         </text>
-        <text x="2" y={padT + plotH} fill="#6E747A" fontSize="6.5" fontFamily="IBM Plex Mono, monospace">
+        <text x="2" y={padT + plotH} fill="#6c6457" fontSize="6.5" fontFamily="IBM Plex Mono, monospace">
           0.41
         </text>
       </svg>
+
+      {/* Interactive 0.420 redline verification strip */}
+      <div className="mt-2 flex items-center justify-between border-t border-dashed border-[#a69a84] pt-2">
+        <span className="flex items-center gap-1 font-mono-tech text-[8.5px] text-[#5c5347]">
+          <AlertCircle size={10} strokeWidth={1.5} className="text-[#b5361d]" />
+          <span>02:00 越线红圈标注：0.420 MPa</span>
+        </span>
+        <button
+          type="button"
+          data-testid="thermal-clue-0420"
+          onClick={onInspectRedline}
+          className={`min-h-[32px] border px-2 font-mono-tech text-[9px] font-semibold ${
+            clue0420Found
+              ? 'border-[#b5361d]/45 bg-[#b5361d]/12 text-[#b5361d]'
+              : 'border-[#b5361d] bg-[#b5361d] text-[#f5efe4]'
+          }`}
+        >
+          {clue0420Found ? '已核对 0420' : '点击红圈核对 0420'}
+        </button>
+      </div>
     </div>
   );
 };
@@ -289,6 +338,8 @@ export const BroadcastDrawer: React.FC<BroadcastDrawerProps> = ({
   open,
   station,
   worldAct,
+  weatherSeed,
+  timeLayer,
   discoveredClues,
   activeParagraphIndex,
   onSelectAct,
@@ -301,7 +352,12 @@ export const BroadcastDrawer: React.FC<BroadcastDrawerProps> = ({
   const [scrollHighlight, setScrollHighlight] = useState(activeParagraphIndex);
 
   const actCfg = WORLD_ACTS[worldAct];
+  const actId = WORLD_ACT_TO_ACT_ID[worldAct];
   const actDispatch = actCfg.dispatches[station.id];
+  const primaryNodeId = STATION_PRIMARY_NODE[station.id];
+  const primaryNodeLore = NODE_LORE[primaryNodeId];
+  const weatherMeta = WEATHER_SEEDS[weatherSeed];
+  const isArchive = timeLayer === 'ARCHIVE';
   const allCluesSolved = discoveredClues.length >= 5;
 
   useEffect(() => {
@@ -338,326 +394,309 @@ export const BroadcastDrawer: React.FC<BroadcastDrawerProps> = ({
       {/* Dimmed brutalist scrim */}
       <div onClick={onClose} className="absolute inset-0 bg-[#08090B]/84" />
 
-      {/* Crisp mechanical spring documentary drawer */}
+      {/* Aged Yellowed Thermal Receipt Duty Slip Drawer (Distinct from dark tuner deck) */}
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={`${station.nameZh} 完整夜间广播卷宗`}
+        aria-label={`${station.nameZh} 热敏打印纸值班单`}
         data-testid="broadcast-drawer"
-        className="animate-drawer-up absolute inset-x-0 bottom-0 flex max-h-[88%] flex-col border-t border-[#2C3136] bg-[#14171A]"
+        className="animate-drawer-up absolute inset-x-0 bottom-0 flex max-h-[89%] flex-col"
       >
-        {/* Top drag bar, header & Three-Act Switcher */}
-        <div className="shrink-0 border-b border-[#2C3136] px-4 pt-2.5 pb-2.5">
-          <div className="mx-auto mb-2 h-[2px] w-10 bg-[#3B4147]" />
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 font-mono-tech text-[10px] tracking-[0.14em] text-[#868B90]">
-                <span className="bg-[#D8D6D0] px-1.5 py-0.5 font-semibold text-[#111315]">
-                  {formatFrequency(station.frequency)} MHz
-                </span>
-                <span>{station.channelCode}</span>
-                <span>·</span>
-                <span>{actCfg.actCode}</span>
-              </div>
-              <h2 className="mt-1 font-display-ind text-[18px] font-semibold tracking-wide text-[#D8D6D0]">
-                {station.nameZh}
-                <span className="ml-2 font-mono-tech text-[10px] font-normal text-[#868B90]">
-                  {station.nameEn}
-                </span>
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭广播文稿抽屉"
-              className="flex h-9 w-9 shrink-0 items-center justify-center border border-[#2C3136] bg-[#1B1E21] text-[#D8D6D0] active:bg-[#2C3136]"
-            >
-              <X size={15} strokeWidth={1.25} />
-            </button>
-          </div>
+        {/* Serrated zigzag thermal paper top tear edge */}
+        <div className="thermal-zig-top h-[8px] w-full shrink-0" aria-hidden="true" />
 
-          {/* Inline 3-Act Timeline Switcher inside Drawer */}
-          <div className="mt-2.5 grid grid-cols-3 gap-1">
-            {WORLD_ACT_ORDER.map((actId) => {
-              const item = WORLD_ACTS[actId];
-              const isAct = actId === worldAct;
-              return (
-                <button
-                  key={actId}
-                  type="button"
-                  onClick={() => onSelectAct(actId)}
-                  className={`flex h-7 items-center justify-center gap-1 border font-mono-tech text-[9.5px] transition-colors ${
-                    isAct
-                      ? 'border-[#E05A2B] bg-[#E05A2B]/15 font-semibold text-[#E05A2B]'
-                      : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
-                  }`}
-                >
-                  <span>{item.timeLabel}</span>
-                  <span>{item.titleZh}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Scrollable Pseudo-Documentary Content */}
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="panel-scroll flex-1 space-y-4 overflow-y-auto px-4 py-3.5 select-text"
-        >
-          {/* 94.0 MHz Final Decrypted Biscuit Tin Unlock Banner */}
-          {station.hidden && allCluesSolved && (
-            <div className="border border-[#E05A2B] bg-[#16110F] p-3">
-              <div className="flex items-center justify-between font-mono-tech text-[9.5px] text-[#E05A2B]">
-                <span>DECRYPTED // 0407 · 1119 · 0420 · 4073 · 0094</span>
-                <span>5/5</span>
+        <div className="paper-thermal flex min-h-0 flex-1 flex-col">
+          {/* Receipt Header & Three-Act Switcher */}
+          <div className="shrink-0 border-b border-dashed border-[#8c816d] px-4 pt-2 pb-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono-tech text-[9.5px] tracking-[0.1em] text-[#5e5548]">
+                  <span className="bg-[#1e1d1a] px-1.5 py-0.5 font-semibold text-[#ece5d5]">
+                    {formatFrequency(station.frequency)} MHz
+                  </span>
+                  <span>{station.channelCode}</span>
+                  <span>·</span>
+                  <span>热敏值班单</span>
+                  {isArchive && (
+                    <span className="border border-[#b5361d] px-1 text-[8.5px] font-bold text-[#b5361d]">
+                      2006 批注层
+                    </span>
+                  )}
+                </div>
+                <h2 className="mt-1 font-display-ind text-[18px] font-bold tracking-wide text-[#1c1a17]">
+                  {station.nameZh}
+                  <span className="ml-2 font-mono-tech text-[10px] font-normal text-[#635a4c]">
+                    {station.nameEn}
+                  </span>
+                </h2>
               </div>
-              <p className="mt-1.5 font-serif-prose text-[12.5px] leading-relaxed text-[#ECEAE4]">
-                在 94 号预制板墙后铁皮饼干盒里，压着一封 1999 年退回来的信。
-              </p>
               <button
                 type="button"
-                onClick={onOpenEndingLetter}
-                className="mt-2.5 flex h-9 w-full items-center justify-center gap-1.5 bg-[#E05A2B] font-mono-tech text-[10.5px] font-semibold text-[#111315]"
+                onClick={onClose}
+                aria-label="关闭热敏纸值班单"
+                className="flex h-10 w-10 shrink-0 items-center justify-center border border-[#8c816d] bg-[#f5efe2] text-[#1f1d1a]"
               >
-                <LockOpen size={13} strokeWidth={1.5} />
-                <span>开启 94 号墙后铁皮饼干盒 · 终章信件</span>
+                <X size={15} strokeWidth={1.5} />
               </button>
             </div>
-          )}
 
-          {/* Module 1: 值班交接日志 (Duty Handover Log) */}
-          <div className="border border-[#2C3136] bg-[#191C1F] p-3">
-            <div className="flex items-center justify-between border-b border-[#2C3136] pb-1.5 font-mono-tech text-[9.5px]">
-              <span className="flex items-center gap-1.5 text-[#D8D6D0]">
-                <FileText size={11} strokeWidth={1.25} className="text-[#E05A2B]" />
-                <span>值班交接日志 · {actDispatch.dutyLog.time}</span>
-              </span>
-              <span className="bg-[#24292E] px-1.5 py-0.5 text-[8.5px] text-[#E05A2B]">
-                {actDispatch.dutyLog.badge}
-              </span>
-            </div>
-            <p className="mt-1.5 font-mono-tech text-[9px] text-[#868B90]">
-              记录席位：{actDispatch.dutyLog.operator}
+            {/* Relay worldbuilding footnote */}
+            <p className="mt-1 font-mono-tech text-[8.5px] text-[#665c4e]">
+              {RELAY_WORLD_FOOTNOTE}
             </p>
-            <p className="mt-1.5 font-serif-prose text-[13px] leading-[1.75] text-[#ECEAE4]">
-              {actDispatch.dutyLog.content}
-            </p>
-          </div>
 
-          {/* Module 2: Finger-Wipe Redacted Clue Strip (when present in this act/channel) */}
-          {actDispatch.redacted && (
-            <RedactedWipeStrip
-              segment={actDispatch.redacted}
-              alreadyDiscovered={discoveredClues.includes(actDispatch.redacted.clueId)}
-              onReveal={() =>
-                onDiscoverClue(
-                  actDispatch.redacted!.clueId,
-                  `${formatFrequency(station.frequency)} ${actDispatch.redacted!.label}`
-                )
-              }
-            />
-          )}
-
-          {/* Module 3: Midnight Hotline Script Transcript (e.g. 102.8 Act II 1997.11.19 caller) */}
-          {actDispatch.hotline && (
-            <div className="border border-[#343A40] bg-[#121518] p-3">
-              <div className="mb-2.5 flex items-center justify-between border-b border-[#2C3136] pb-1.5 font-mono-tech text-[9.5px]">
-                <span className="flex items-center gap-1.5 text-[#E05A2B]">
-                  <PhoneCall size={11} strokeWidth={1.25} />
-                  <span>{actDispatch.hotline.title}</span>
-                </span>
-                <span className="text-[#868B90]">{actDispatch.hotline.lineCode}</span>
-              </div>
-              <div className="space-y-2.5">
-                {actDispatch.hotline.turns.map((turn, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex flex-col ${
-                      turn.role === 'host' ? 'items-end' : 'items-start'
-                    }`}
-                  >
-                    <div
-                      className={`max-w-[92%] border px-2.5 py-2 ${
-                        turn.role === 'host'
-                          ? 'border-[#2C3136] bg-[#1A1E22] text-right'
-                          : 'border-[#E05A2B]/40 bg-[#181716] text-left'
-                      }`}
-                    >
-                      <div className="font-mono-tech text-[8.5px] tracking-[0.1em] text-[#868B90]">
-                        {turn.speaker}
-                        {turn.stageNote && (
-                          <span className="ml-1.5 text-[#E05A2B]/80">（{turn.stageNote}）</span>
-                        )}
-                      </div>
-                      <p className="mt-1 font-serif-prose text-[12.5px] leading-[1.68] text-[#ECEAE4]">
-                        {turn.text}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {actDispatch.hotline.unlockClueId && (
-                <button
-                  type="button"
-                  data-testid="hotline-clue-button"
-                  onClick={() =>
-                    onDiscoverClue(
-                      actDispatch.hotline!.unlockClueId!,
-                      '102.8 深夜热线实录（1997.11.19）'
-                    )
-                  }
-                  className={`mt-3 flex h-8 w-full items-center justify-center gap-1.5 border font-mono-tech text-[10px] transition-colors ${
-                    discoveredClues.includes(actDispatch.hotline.unlockClueId)
-                      ? 'border-[#E05A2B]/50 bg-[#E05A2B]/10 text-[#E05A2B]'
-                      : 'border-[#E05A2B] bg-[#E05A2B] font-semibold text-[#111315]'
-                  }`}
-                >
-                  <Check size={11} strokeWidth={1.5} />
-                  <span>
-                    {discoveredClues.includes(actDispatch.hotline.unlockClueId)
-                      ? '已摘录日期证言 · CLUE-02 (1119) 已入卷宗'
-                      : '标记关键日期 1119 并录入卷宗连线板'}
-                  </span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Module 4: Real-Time Night Temperature & Heating Pressure Mini Line Chart */}
-          <NightTelemetryChart activeIndex={actCfg.curveIndex} />
-
-          {/* Module 5: Current Act Live Broadcast Lines */}
-          <div>
-            <div className="mb-2 flex items-center justify-between border-b border-[#2C3136] pb-1 font-mono-tech text-[9.5px] tracking-[0.14em] text-[#868B90]">
-              <span>
-                本幕播报摘录 · {actCfg.timeLabel} {actCfg.titleZh}
-              </span>
-              <span className="text-[#E05A2B]">{actDispatch.compactTelemetry}</span>
-            </div>
-            <div className="space-y-2 border-l-2 border-[#E05A2B]/60 pl-3">
-              {actDispatch.monologues.map((line, i) => (
-                <p
-                  key={i}
-                  className="font-serif-prose text-[13px] leading-[1.76] text-[#ECEAE4]"
-                >
-                  {line}
-                </p>
-              ))}
-            </div>
-          </div>
-
-          {/* Module 6: Deep Archive Manuscript Paragraphs */}
-          <div>
-            <div className="mb-2.5 flex items-center justify-between border-b border-[#2C3136] pb-1.5">
-              <span className="font-mono-tech text-[9.5px] tracking-[0.16em] text-[#868B90]">
-                {station.hidden ? 'CIPHER ARCHIVE' : 'EXTENDED MANUSCRIPT'} ·{' '}
-                {String(scrollHighlight + 1).padStart(2, '0')}/
-                {String(station.paragraphs.length).padStart(2, '0')}
-              </span>
-              <span className="font-mono-tech text-[9.5px] text-[#868B90]">
-                {station.hostNote}
-              </span>
-            </div>
-
-            <div className="space-y-3.5">
-              {station.paragraphs.map((para, idx) => {
-                const isActive = idx === scrollHighlight;
+            {/* Inline 3-Act Timeline Switcher */}
+            <div className="mt-2 grid grid-cols-3 gap-1">
+              {WORLD_ACT_ORDER.map((wActId) => {
+                const item = WORLD_ACTS[wActId];
+                const isAct = wActId === worldAct;
                 return (
-                  <article
-                    key={idx}
-                    onClick={() => {
-                      setScrollHighlight(idx);
-                      onSelectParagraph(idx);
-                    }}
-                    className={`cursor-pointer border-b border-[#2C3136]/55 pb-3.5 transition-opacity duration-200 ${
-                      isActive ? 'opacity-100' : 'opacity-72'
+                  <button
+                    key={wActId}
+                    type="button"
+                    onClick={() => onSelectAct(wActId)}
+                    className={`flex min-h-[34px] items-center justify-center gap-1 border font-mono-tech text-[9.5px] transition-colors ${
+                      isAct
+                        ? 'border-[#b5361d] bg-[#b5361d] font-semibold text-[#f5efe2]'
+                        : 'border-[#9c917d] bg-[#f4eee0] text-[#554c40]'
                     }`}
                   >
-                    <div className="mb-1 flex items-center justify-between font-mono-tech text-[9.5px]">
-                      <span className={isActive ? 'text-[#E05A2B]' : 'text-[#868B90]'}>
-                        SEG.{String(idx + 1).padStart(2, '0')}
-                      </span>
-                      {isActive && (
-                        <span className="text-[8.5px] tracking-[0.14em] text-[#E05A2B]">
-                          ON AIR EXCERPT
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-serif-prose text-[13.5px] leading-[1.82] tracking-[0.015em] text-[#D8D6D0]">
-                      {para}
-                    </p>
-                  </article>
+                    <span>{item.timeLabel}</span>
+                    <span>{item.titleZh}</span>
+                  </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Module 7: Fictional Program Tracklist */}
-          <div>
-            <div className="mb-2 flex items-center justify-between border-b border-[#2C3136] pb-1.5">
-              <span className="font-mono-tech text-[10px] tracking-[0.16em] text-[#868B90]">
-                PROGRAM TRACKLIST · 虚构唱片曲目单
-              </span>
-              <Radio size={13} strokeWidth={1.25} className="text-[#868B90]" />
-            </div>
-            <ul className="divide-y divide-[#2C3136]/70 border border-[#2C3136] bg-[#1B1E21]">
-              {station.tracks.map((tr) => (
-                <li
-                  key={tr.code}
-                  className="flex items-center justify-between gap-3 px-3 py-2"
+          {/* Scrollable Thermal Receipt Body */}
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            className="panel-scroll flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5 select-text"
+          >
+            {/* 94.0 MHz Final Decrypted Envelope Unlock Banner */}
+            {station.hidden && allCluesSolved && (
+              <div className="border-2 border-[#b5361d] bg-[#f7efe4] p-3">
+                <div className="flex items-center justify-between font-mono-tech text-[9.5px] font-bold text-[#b5361d]">
+                  <span>DECRYPTED // 0407 · 1119 · 0420 · 4073 · 0094</span>
+                  <span>5/5</span>
+                </div>
+                <p className="mt-1 font-serif-prose text-[12.5px] leading-relaxed text-[#1f1c18]">
+                  五组联防暗号核对完成，已解锁密封牛皮纸信封（1999 年林建国原信 + 2006 年老郑红蓝铅笔补记）。
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenEndingLetter}
+                  className="mt-2.5 flex min-h-[40px] w-full items-center justify-center gap-1.5 bg-[#b5361d] font-mono-tech text-[10.5px] font-semibold text-[#f5efe2]"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-tech text-[9.5px] text-[#868B90]">
-                        {tr.code}
-                      </span>
-                      <span className="truncate text-[12px] font-medium text-[#D8D6D0]">
-                        {tr.title}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 pl-9 text-[10.5px] text-[#868B90]">{tr.artist}</p>
-                  </div>
-                  <span className="shrink-0 font-mono-tech text-[10.5px] text-[#868B90]">
-                    {tr.duration}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
+                  <LockOpen size={13} strokeWidth={1.6} />
+                  <span>拆封密封牛皮纸信封</span>
+                </button>
+              </div>
+            )}
 
-          {/* Module 8: Live Act Observatory Summary */}
-          <div className="pb-3">
-            <div className="mb-2 flex items-center justify-between border-b border-[#2C3136] pb-1">
-              <span className="font-mono-tech text-[9.5px] tracking-[0.16em] text-[#868B90]">
-                ROOFTOP OBSERVATORY · {actCfg.timeLabel}
-              </span>
-              <span className="font-mono-tech text-[9.5px] text-[#868B90]">ELEV 24.6M</span>
+            {/* Module 1: Authoritative Node Act Entry (Verbatim from lore.ts) */}
+            <div className="border border-[#9c917d] bg-[#f5efe2] p-3">
+              <div className="flex items-center justify-between border-b border-dashed border-[#a69a84] pb-1.5 font-mono-tech text-[9px]">
+                <span className="flex items-center gap-1.5 font-bold text-[#1f1c18]">
+                  <FileText size={11} strokeWidth={1.5} className="text-[#b5361d]" />
+                  <span>
+                    {primaryNodeLore.id} · {primaryNodeLore.name}
+                  </span>
+                </span>
+                <span className="bg-[#1f1c18] px-1.5 py-0.5 text-[8.5px] text-[#ece5d5]">
+                  {actCfg.timeLabel} {actCfg.titleZh}
+                </span>
+              </div>
+              <p className="mt-1 font-mono-tech text-[8.5px] text-[#6a6052]">
+                {primaryNodeLore.coordsLabel} · 气象：{weatherMeta.nameZh}（{weatherMeta.tempRange}）
+              </p>
+              {/* Current active broadcast line highlighted in thermal ink */}
+              <p className="mt-2 border-l-2 border-[#b5361d] bg-[#ebe2cf]/70 px-2.5 py-2 font-serif-prose text-[13px] leading-[1.78] font-medium text-[#1b1916]">
+                {primaryNodeLore.acts[actId]}
+              </p>
+
+              {/* 2006 Old Zheng Red Pencil Margin Annotation (visible in ARCHIVE time layer) */}
+              {isArchive && (
+                <div className="mt-2.5 border-t border-dashed border-[#b5361d]/40 pt-2">
+                  <div className="font-mono-tech text-[8px] font-bold tracking-[0.12em] text-[#b5361d]">
+                    2006 旧档红铅笔批注 // ARCHIVE LAYER
+                  </div>
+                  <p className="pencil-red mt-1 text-[12px] leading-[1.72]">
+                    {primaryNodeLore.archiveNote2006}
+                  </p>
+                </div>
+              )}
             </div>
-            <div className="grid grid-cols-3 gap-[1px] border border-[#2C3136] bg-[#2C3136] font-mono-tech">
-              <div className="bg-[#1B1E21] p-2">
-                <div className="text-[8.5px] text-[#868B90]">干球气温</div>
-                <div className="mt-0.5 text-[13px] font-semibold text-[#D8D6D0]">
-                  {actCfg.tempC.toFixed(1)}°C
-                </div>
+
+            {/* Module 2: Duty Handover Slip */}
+            <div className="border border-dashed border-[#9c917d] bg-[#f1ead9] p-2.5">
+              <div className="flex items-center justify-between font-mono-tech text-[9px] text-[#5e5548]">
+                <span>值班交接：{actDispatch.dutyLog.operator}</span>
+                <span className="font-bold text-[#b5361d]">{actDispatch.dutyLog.badge}</span>
               </div>
-              <div className="bg-[#1B1E21] p-2">
-                <div className="text-[8.5px] text-[#868B90]">主干压差</div>
-                <div className="mt-0.5 text-[13px] font-semibold text-[#E05A2B]">
-                  {actCfg.pressureMpa.toFixed(3)}
+              <p className="mt-1.5 font-serif-prose text-[12px] leading-[1.7] text-[#28241e]">
+                {actDispatch.dutyLog.content}
+              </p>
+            </div>
+
+            {/* Module 3: Thermal Pressure Curve with Red-Circled 0.420 MPa Trigger */}
+            <ThermalPressureChart
+              activeIndex={actCfg.curveIndex}
+              tempOffsetC={weatherMeta.tempOffsetC}
+              clue0420Found={discoveredClues.includes('CLUE-03')}
+              onInspectRedline={() =>
+                onDiscoverClue('CLUE-03', '热敏值班单 · 压差红线 0.420 MPa 红圈标注')
+              }
+            />
+
+            {/* Module 4: Finger-Wipe Redacted Clue Strip */}
+            {actDispatch.redacted && (
+              <RedactedWipeStrip
+                segment={actDispatch.redacted}
+                alreadyDiscovered={discoveredClues.includes(actDispatch.redacted.clueId)}
+                onReveal={() =>
+                  onDiscoverClue(
+                    actDispatch.redacted!.clueId,
+                    `${formatFrequency(station.frequency)} ${actDispatch.redacted!.label}`
+                  )
+                }
+              />
+            )}
+
+            {/* Module 5: Midnight Hotline Transcript */}
+            {actDispatch.hotline && (
+              <div className="border border-[#9c917d] bg-[#f5efe2] p-3">
+                <div className="mb-2 flex items-center justify-between border-b border-dashed border-[#a69a84] pb-1.5 font-mono-tech text-[9px]">
+                  <span className="flex items-center gap-1.5 font-bold text-[#b5361d]">
+                    <PhoneCall size={11} strokeWidth={1.5} />
+                    <span>{actDispatch.hotline.title}</span>
+                  </span>
+                  <span className="text-[#665c4e]">{actDispatch.hotline.lineCode}</span>
                 </div>
+                <div className="space-y-2">
+                  {actDispatch.hotline.turns.map((turn, idx) => (
+                    <div
+                      key={idx}
+                      className={`border px-2.5 py-1.5 ${
+                        turn.role === 'host'
+                          ? 'border-[#b5aa95] bg-[#ece4d2]'
+                          : 'border-[#b5361d]/45 bg-[#faf4e8]'
+                      }`}
+                    >
+                      <div className="font-mono-tech text-[8.5px] text-[#5e5548]">
+                        {turn.speaker}
+                        {turn.stageNote && (
+                          <span className="ml-1 text-[#b5361d]">（{turn.stageNote}）</span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 font-serif-prose text-[12px] leading-[1.66] text-[#1f1c18]">
+                        {turn.text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                {actDispatch.hotline.unlockClueId && (
+                  <button
+                    type="button"
+                    data-testid="hotline-clue-button"
+                    onClick={() =>
+                      onDiscoverClue(
+                        actDispatch.hotline!.unlockClueId!,
+                        '热线抄录实录（1997-11-19 冻管事故）'
+                      )
+                    }
+                    className={`mt-2.5 flex min-h-[38px] w-full items-center justify-center gap-1.5 border font-mono-tech text-[10px] font-semibold ${
+                      discoveredClues.includes(actDispatch.hotline.unlockClueId)
+                        ? 'border-[#b5361d]/45 bg-[#b5361d]/10 text-[#b5361d]'
+                        : 'border-[#b5361d] bg-[#b5361d] text-[#f5efe2]'
+                    }`}
+                  >
+                    <Check size={11} strokeWidth={1.6} />
+                    <span>
+                      {discoveredClues.includes(actDispatch.hotline.unlockClueId)
+                        ? '已登记线索 1119'
+                        : '登记关键日期线索 1119'}
+                    </span>
+                  </button>
+                )}
               </div>
-              <div className="bg-[#1B1E21] p-2">
-                <div className="text-[8.5px] text-[#868B90]">板楼亮窗</div>
-                <div className="mt-0.5 text-[13px] font-semibold text-[#D8D6D0]">
-                  {Math.round(actCfg.litRatio * 100)}%
-                </div>
+            )}
+
+            {/* Module 6: Program Tracklist */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between border-b border-dashed border-[#9c917d] pb-1 font-mono-tech text-[9.5px] font-semibold text-[#474036]">
+                <span>磁带曲目单 · PROGRAM TRACKLIST</span>
+                <Radio size={12} strokeWidth={1.4} />
+              </div>
+              <ul className="divide-y divide-dashed divide-[#b8ad98] border border-[#9c917d] bg-[#f5efe2]">
+                {station.tracks.map((tr, i) => {
+                  const isNowPlaying = i === (actCfg.curveIndex % station.tracks.length);
+                  return (
+                    <li
+                      key={tr.code}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-2 ${
+                        isNowPlaying ? 'bg-[#e6dcc6]' : ''
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-tech text-[9px] text-[#665c4e]">{tr.code}</span>
+                          <span className="truncate text-[12px] font-semibold text-[#1f1c18]">
+                            {tr.title}
+                          </span>
+                          {isNowPlaying && (
+                            <span className="bg-[#b5361d] px-1 font-mono-tech text-[8px] text-[#f5efe2]">
+                              ON AIR
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 pl-8 text-[10px] text-[#635a4c]">{tr.artist}</p>
+                      </div>
+                      <span className="shrink-0 font-mono-tech text-[10px] text-[#5e5548]">
+                        {tr.duration}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            {/* Module 7: Extended Manuscript */}
+            <div className="pb-3">
+              <div className="mb-2 flex items-center justify-between border-b border-dashed border-[#9c917d] pb-1 font-mono-tech text-[9px] text-[#5e5548]">
+                <span>
+                  长篇抄录 · {String(scrollHighlight + 1).padStart(2, '0')}/
+                  {String(station.paragraphs.length).padStart(2, '0')}
+                </span>
+                <span>{weatherMeta.visualNote}</span>
+              </div>
+              <div className="space-y-3">
+                {station.paragraphs.slice(0, 4).map((para, idx) => {
+                  const isActive = idx === scrollHighlight;
+                  return (
+                    <article
+                      key={idx}
+                      onClick={() => {
+                        setScrollHighlight(idx);
+                        onSelectParagraph(idx);
+                      }}
+                      className={`cursor-pointer border-b border-dashed border-[#b8ad98] pb-2.5 ${
+                        isActive ? 'opacity-100' : 'opacity-80'
+                      }`}
+                    >
+                      <div className="mb-1 font-mono-tech text-[8.5px] font-bold text-[#b5361d]">
+                        SEG.{String(idx + 1).padStart(2, '0')}
+                      </div>
+                      <p className="font-serif-prose text-[12.5px] leading-[1.8] text-[#22201c]">
+                        {para}
+                      </p>
+                    </article>
+                  );
+                })}
               </div>
             </div>
-            <p className="mt-2 border border-[#2C3136] bg-[#111315] px-3 py-2 font-serif-prose text-[11.5px] leading-relaxed text-[#868B90]">
-              {actCfg.weatherSummary}
-            </p>
           </div>
         </div>
       </section>

@@ -277,6 +277,105 @@ input[type="range"].p94-slider::-moz-range-thumb {
   animation: drawerSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* Procedural Industrial Physical Media Materials */
+.paper-thermal {
+  background-color: #ece5d5;
+  background-image:
+    radial-gradient(rgba(30, 26, 20, 0.04) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 252, 244, 0.5) 0%, rgba(212, 198, 174, 0.25) 100%);
+  background-size: 14px 14px, 100% 100%;
+  color: #1f2224;
+}
+
+.thermal-zig-top {
+  background: linear-gradient(135deg, #ece5d5 50%, transparent 50%),
+    linear-gradient(225deg, #ece5d5 50%, transparent 50%);
+  background-position: top left;
+  background-size: 10px 8px;
+  background-repeat: repeat-x;
+}
+
+.paper-yellowed {
+  background-color: #ebe2ce;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(120, 102, 74, 0.04) 0px,
+      rgba(120, 102, 74, 0.04) 1px,
+      transparent 1px,
+      transparent 18px
+    ),
+    radial-gradient(ellipse at 18% 12%, rgba(255, 250, 236, 0.5), rgba(196, 180, 152, 0.28) 100%);
+  color: #22201c;
+}
+
+.paper-kraft {
+  background-color: #cbc1af;
+  background-image:
+    repeating-linear-gradient(
+      -35deg,
+      rgba(56, 46, 34, 0.045) 0px,
+      rgba(56, 46, 34, 0.045) 1px,
+      transparent 1px,
+      transparent 7px
+    ),
+    radial-gradient(ellipse at 75% 20%, rgba(232, 224, 208, 0.35), rgba(140, 126, 106, 0.25) 100%);
+  color: #1f1c18;
+}
+
+.paper-blueprint {
+  background-color: #133552;
+  background-image:
+    linear-gradient(rgba(220, 238, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(220, 238, 255, 0.08) 1px, transparent 1px);
+  background-size: 18px 18px;
+  color: #e4f0fa;
+}
+
+/* 2006 Old Zheng Red / Blue Slanted Pencil Annotation Layer */
+.pencil-red {
+  color: #b83222;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-style: italic;
+  transform: rotate(-1.1deg);
+  text-shadow: 0.4px 0.4px 0 rgba(184, 50, 34, 0.22);
+}
+
+.pencil-blue {
+  color: #21578a;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-style: italic;
+  transform: rotate(0.9deg);
+  text-shadow: 0.4px 0.4px 0 rgba(33, 87, 138, 0.2);
+}
+
+.pencil-red-dark {
+  color: #f06e4a;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-style: italic;
+  transform: rotate(-0.9deg);
+}
+
+.pencil-blue-dark {
+  color: #7db4de;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-style: italic;
+  transform: rotate(0.8deg);
+}
+
+/* Vintage 1999·2006 Archive Playback Film Grain Overlay */
+.archive-layer-grain {
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(224, 178, 122, 0.03) 0px,
+      rgba(224, 178, 122, 0.03) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    radial-gradient(ellipse at 50% 50%, rgba(190, 146, 88, 0.04) 40%, rgba(28, 20, 12, 0.28) 100%);
+}
+
 /* Safe area padding helpers for mobile devices */
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);

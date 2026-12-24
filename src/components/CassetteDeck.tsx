@@ -6,6 +6,8 @@ interface CassetteDeckProps {
   stationName: string;
   clipCount: number;
   tapeProgress: number; // 0..1 tape ratio between supply and take-up reel
+  speed?: 0.5 | 1 | 2;
+  tapeSide?: 'A' | 'B';
 }
 
 /**
@@ -18,14 +20,21 @@ export const CassetteDeck: React.FC<CassetteDeckProps> = ({
   stationName,
   clipCount,
   tapeProgress,
+  speed = 1,
+  tapeSide = 'A',
 }) => {
   const leftReelRef = useRef<SVGGElement | null>(null);
   const rightReelRef = useRef<SVGGElement | null>(null);
   const playingRef = useRef(isPlaying);
+  const speedRef = useRef<number>(speed);
 
   useEffect(() => {
     playingRef.current = isPlaying;
   }, [isPlaying]);
+
+  useEffect(() => {
+    speedRef.current = speed;
+  }, [speed]);
 
   useEffect(() => {
     let rafId = 0;
@@ -39,7 +48,7 @@ export const CassetteDeck: React.FC<CassetteDeckProps> = ({
       last = now;
 
       if (playingRef.current) {
-        angle = (angle + dt * 52) % 360;
+        angle = (angle + dt * 52 * speedRef.current) % 360;
         if (leftReelRef.current) {
           leftReelRef.current.setAttribute('transform', `rotate(${angle.toFixed(2)} 88 64)`);
         }
@@ -77,9 +86,11 @@ export const CassetteDeck: React.FC<CassetteDeckProps> = ({
   return (
     <div className="border border-[#2C3136] bg-[#16191C] p-3">
       <div className="mb-2 flex items-center justify-between gap-2 font-mono-tech text-[9.5px] tracking-[0.12em] text-[#868B90]">
-        <span className="whitespace-nowrap">TYPE-I FERRIC · C-90 DECK</span>
+        <span className="whitespace-nowrap">
+          TYPE-I FERRIC · SIDE {tapeSide} · {speed}x
+        </span>
         <span className={`shrink-0 whitespace-nowrap ${isPlaying ? 'text-[#E05A2B]' : 'text-[#868B90]'}`}>
-          {isPlaying ? 'PLAYING' : 'STANDBY'}
+          {isPlaying ? (speed === 0.5 ? 'HALF-SPEED' : speed === 2 ? 'FAST-FWD' : 'PLAYING') : 'STANDBY'}
         </span>
       </div>
 
@@ -103,7 +114,15 @@ export const CassetteDeck: React.FC<CassetteDeckProps> = ({
         ))}
 
         {/* Label strip top */}
-        <rect x="24" y="10" width="272" height="20" fill="#1B1E21" stroke="#2C3136" strokeWidth="1" />
+        <rect
+          x="24"
+          y="10"
+          width="272"
+          height="20"
+          fill={tapeSide === 'B' ? '#231C16' : '#1B1E21'}
+          stroke={tapeSide === 'B' ? '#8C4D32' : '#2C3136'}
+          strokeWidth="1"
+        />
         <text
           x="32"
           y="23"
@@ -112,7 +131,7 @@ export const CassetteDeck: React.FC<CassetteDeckProps> = ({
           fontFamily="IBM Plex Mono, monospace"
           letterSpacing="0.08em"
         >
-          P94-{frequencyLabel} · {stationName}
+          SIDE {tapeSide} · {frequencyLabel} · {stationName}
         </text>
         <text
           x="288"
@@ -122,7 +141,7 @@ export const CassetteDeck: React.FC<CassetteDeckProps> = ({
           fontSize="8.5"
           fontFamily="IBM Plex Mono, monospace"
         >
-          CLIPS {String(clipCount).padStart(2, '0')}
+          {speed}x · {String(clipCount).padStart(2, '0')}
         </text>
 
         {/* Transparent recessed window housing both reels */}

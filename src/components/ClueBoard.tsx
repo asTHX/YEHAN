@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { LockOpen, Radio, Compass } from 'lucide-react';
+import { LockOpen, Radio, Compass, CheckCircle2 } from 'lucide-react';
 import { CLUES, CLUE_BY_ID, CLUE_EDGES, ClueId } from '../data/clues';
-import { ENDING_LETTER } from '../data/endingLetter';
+import { LORE_CLUES, RELAY_WORLD_FOOTNOTE } from '../data/lore';
 
 interface ClueBoardProps {
   discoveredClues: ClueId[];
@@ -17,30 +17,35 @@ export const ClueBoard: React.FC<ClueBoardProps> = ({
   const [selectedClueId, setSelectedClueId] = useState<ClueId>('CLUE-01');
   const allSolved = discoveredClues.length >= CLUES.length;
   const selectedClue = CLUE_BY_ID[selectedClueId];
+  const selectedLore = LORE_CLUES.find((c) => c.clueId === selectedClueId) ?? LORE_CLUES[0];
   const isSelectedFound = discoveredClues.includes(selectedClueId);
 
   return (
     <div className="space-y-3" data-testid="clue-board">
       {/* Decoded 5-group cipher header */}
       <div className="border border-[#2C3136] bg-[#14171A] p-3">
-        <div className="flex items-center justify-between font-mono-tech text-[9.5px] tracking-[0.14em]">
-          <span className="text-[#868B90]">94.0 MHz 联防电文解译板</span>
+        <div className="flex items-center justify-between font-mono-tech text-[9.5px] tracking-[0.12em]">
+          <span className="text-[#868B90]">解密档案 · 94.0 联防暗频</span>
           <span className={allSolved ? 'font-semibold text-[#E05A2B]' : 'text-[#D8D6D0]'}>
-            {discoveredClues.length}/{CLUES.length} 线索已串联
+            [{discoveredClues.length}/{CLUES.length}]
           </span>
         </div>
 
-        {/* 5 four-digit number groups lighting up in #E05A2B as discovered */}
+        <p className="mt-1 font-mono-tech text-[8.5px] leading-relaxed text-[#7A8188]">
+          {RELAY_WORLD_FOOTNOTE}
+        </p>
+
+        {/* 5 ordered four-digit clue slots (0407 -> 1119 -> 0420 -> 4073 -> 0094) */}
         <div className="mt-2.5 grid grid-cols-5 gap-1">
-          {CLUES.map((clue) => {
-            const found = discoveredClues.includes(clue.id);
-            const active = selectedClueId === clue.id;
+          {LORE_CLUES.map((entry, idx) => {
+            const found = discoveredClues.includes(entry.clueId);
+            const active = selectedClueId === entry.clueId;
             return (
               <button
-                key={clue.id}
+                key={entry.clueId}
                 type="button"
-                onClick={() => setSelectedClueId(clue.id)}
-                className={`border py-1.5 text-center transition-colors ${
+                onClick={() => setSelectedClueId(entry.clueId)}
+                className={`min-h-[46px] border py-1.5 text-center transition-colors ${
                   active
                     ? 'border-[#E05A2B] bg-[#1E2226]'
                     : found
@@ -48,19 +53,20 @@ export const ClueBoard: React.FC<ClueBoardProps> = ({
                       : 'border-[#2C3136] bg-[#111315]'
                 }`}
               >
+                <div className="font-mono-tech text-[7.5px] text-[#6E747A]">0{idx + 1}</div>
                 <div
                   className={`font-mono-tech text-[11px] font-bold tracking-[0.06em] ${
                     found ? 'text-[#E05A2B]' : 'text-[#52585E]'
                   }`}
                 >
-                  {found ? clue.code : '????'}
+                  {found ? entry.code : '????'}
                 </div>
                 <div
-                  className={`mt-0.5 text-[8.5px] ${
+                  className={`mt-0.5 truncate px-0.5 text-[8px] ${
                     found ? 'text-[#D8D6D0]' : 'text-[#666C72]'
                   }`}
                 >
-                  {found ? clue.shortLabel : '未解译'}
+                  {found ? CLUE_BY_ID[entry.clueId].shortLabel : '待查'}
                 </div>
               </button>
             );
@@ -73,10 +79,9 @@ export const ClueBoard: React.FC<ClueBoardProps> = ({
         <svg
           viewBox="0 0 180 96"
           preserveAspectRatio="xMidYMid slice"
-          className="block h-[196px] w-full"
-          aria-label="卷宗红线连线板"
+          className="block h-[184px] w-full"
+          aria-label="解密档案红线连线板"
         >
-          {/* Full-bleed blueprint hairline grid */}
           {Array.from({ length: 19 }, (_, i) => (
             <line
               key={`gv-${i}`}
@@ -100,7 +105,6 @@ export const ClueBoard: React.FC<ClueBoardProps> = ({
             />
           ))}
 
-          {/* Connecting threads: dashed dim gray when partial, crisp glowing #E05A2B red thread when both clues discovered */}
           {CLUE_EDGES.map(([aId, bId], idx) => {
             const a = CLUE_BY_ID[aId];
             const b = CLUE_BY_ID[bId];
@@ -138,7 +142,6 @@ export const ClueBoard: React.FC<ClueBoardProps> = ({
             );
           })}
 
-          {/* Clue Pin Nodes */}
           {CLUES.map((clue) => {
             const found = discoveredClues.includes(clue.id);
             const active = selectedClueId === clue.id;
@@ -185,65 +188,76 @@ export const ClueBoard: React.FC<ClueBoardProps> = ({
         </svg>
 
         <div className="pointer-events-none absolute top-2 left-2.5 font-mono-tech text-[8px] tracking-[0.14em] text-[#6E747A]">
-          WATCHMAN WEB // N44° ARCHIVE
+          DECRYPT WEB // 0407-1119-0420-4073-0094
         </div>
       </div>
 
       {/* Selected Clue Dossier Card */}
       <div className="border border-[#2C3136] bg-[#1B1E21] p-3">
-        <div className="flex items-center justify-between border-b border-[#2C3136] pb-1.5 font-mono-tech text-[9.5px]">
+        <div className="flex items-center justify-between gap-2 border-b border-[#2C3136] pb-2 font-mono-tech text-[9.5px]">
           <span className={isSelectedFound ? 'font-semibold text-[#E05A2B]' : 'text-[#868B90]'}>
-            {isSelectedFound ? `${selectedClue.title} · ${selectedClue.shortLabel}` : `${selectedClue.id} · 未解译`}
+            {isSelectedFound
+              ? `${selectedLore.code} · ${selectedLore.meaning}`
+              : `${selectedClue.id} · 未核验`}
           </span>
           <button
             type="button"
-            onClick={() => onJumpToFrequency(selectedClue.frequencyRef)}
-            className="flex items-center gap-1 border border-[#2C3136] bg-[#111315] px-2 py-0.5 text-[9px] text-[#D8D6D0] active:border-[#E05A2B]"
+            onClick={() => onJumpToFrequency(selectedLore.frequencyRef)}
+            className="flex h-8 items-center gap-1 border border-[#2C3136] bg-[#111315] px-2 text-[9.5px] text-[#D8D6D0] active:border-[#E05A2B]"
           >
             <Radio size={10} strokeWidth={1.25} />
-            <span>{selectedClue.frequencyRef.toFixed(1)} MHz</span>
+            <span>{selectedLore.frequencyRef.toFixed(1)} MHz</span>
           </button>
         </div>
 
         {isSelectedFound ? (
-          <div className="mt-2">
+          <div className="mt-2 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-mono-tech text-[10px] text-[#E05A2B]">
+              <CheckCircle2 size={12} strokeWidth={1.5} />
+              <span>94.0 脉冲译文：{selectedLore.pulseDecodeHint}</span>
+            </div>
             <p className="font-serif-prose text-[12.5px] leading-[1.72] text-[#ECEAE4]">
-              {selectedClue.decodedSentence}
+              {selectedLore.verifySentence}
             </p>
-            <p className="mt-1.5 font-mono-tech text-[9px] text-[#868B90]">
-              关联坐标：{selectedClue.locationLabel}
+            <p className="font-mono-tech text-[9px] text-[#868B90]">
+              物证来源：{selectedLore.hiddenLocation}
             </p>
           </div>
         ) : (
           <div className="mt-2 flex items-start gap-2">
             <Compass size={13} strokeWidth={1.25} className="mt-0.5 shrink-0 text-[#868B90]" />
-            <p className="font-serif-prose text-[12px] leading-[1.66] text-[#9EA3A8]">
-              线索指引：{selectedClue.hint}
-            </p>
+            <div className="space-y-1">
+              <p className="font-serif-prose text-[12px] leading-[1.66] text-[#C5C9CE]">
+                线索指引：{selectedClue.hint}
+              </p>
+              <p className="font-mono-tech text-[9px] text-[#7D838A]">
+                埋点位置：{selectedLore.hiddenLocation}
+              </p>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Final Unlock Banner: 1999 Returned Letter inside Biscuit Tin */}
+      {/* Final Unlock Banner: Sealed Kraft Envelope (1999 Lin Jianguo + 2006 Zheng Shouye) */}
       {allSolved && (
         <div
           data-testid="ending-letter-unlock-banner"
-          className="border border-[#E05A2B] bg-[#1A1310] p-3.5"
+          className="paper-kraft border-2 border-[#9E2A14] p-3.5 text-[#1F1A15]"
         >
-          <div className="font-mono-tech text-[9.5px] tracking-[0.14em] text-[#E05A2B]">
-            DECRYPTED // 0407 · 1119 · 0420 · 4073 · 0094
+          <div className="font-mono-tech text-[9.5px] font-bold tracking-[0.14em] text-[#9E2A14]">
+            核验通过 // 0407 · 1119 · 0420 · 4073 · 0094
           </div>
-          <p className="mt-1.5 font-serif-prose text-[12.5px] leading-[1.7] text-[#F2EFE9]">
-            {ENDING_LETTER.unlockPrompt}
+          <p className="mt-1.5 font-serif-prose text-[12.5px] leading-[1.68] text-[#2B241D]">
+            五组数字线索已按序核对完毕。九十四号预制板墙后铁皮盒内的密封牛皮纸袋已解锁。
           </p>
           <button
             type="button"
             data-testid="open-ending-letter-btn"
             onClick={onOpenEndingLetter}
-            className="cut-corner-sm mt-3 flex h-10 w-full items-center justify-center gap-2 bg-[#E05A2B] font-mono-tech text-[11px] font-semibold tracking-[0.1em] text-[#111315]"
+            className="mt-3 flex h-11 w-full items-center justify-center gap-2 bg-[#A62D18] font-mono-tech text-[11px] font-semibold tracking-[0.1em] text-[#F7F1E5]"
           >
-            <LockOpen size={13} strokeWidth={1.5} />
-            <span>开启铁皮饼干盒 · 1999 年退信终章</span>
+            <LockOpen size={14} strokeWidth={1.5} />
+            <span>拆开密封牛皮纸档案袋 · 1999 原信</span>
           </button>
         </div>
       )}

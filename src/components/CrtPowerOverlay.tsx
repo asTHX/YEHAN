@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 
 interface CrtPowerOverlayProps {
   onWake: () => void;
+  signOffLabel?: string | null;
 }
 
 /**
@@ -10,7 +11,10 @@ interface CrtPowerOverlayProps {
  * a burning center phosphor dot, and settles into quiet standby.
  * Tapping anywhere wakes the receiver back up.
  */
-export const CrtPowerOverlay: React.FC<CrtPowerOverlayProps> = ({ onWake }) => {
+export const CrtPowerOverlay: React.FC<CrtPowerOverlayProps> = ({
+  onWake,
+  signOffLabel = null,
+}) => {
   const [standbyReady, setStandbyReady] = useState(false);
 
   useEffect(() => {
@@ -56,12 +60,12 @@ export const CrtPowerOverlay: React.FC<CrtPowerOverlayProps> = ({ onWake }) => {
       >
         <div className="mb-3 flex items-center gap-2 font-mono-tech text-[10px] tracking-[0.26em] text-[#666B70]">
           <span className="inline-block h-1.5 w-1.5 animate-pulse bg-[#E05A2B]" />
-          <span>PANEL 94 // CRT STANDBY</span>
+          <span>{signOffLabel ? 'PANEL 94 // 05:00 SIGN-OFF' : 'PANEL 94 // CRT STANDBY'}</span>
         </div>
-        <p className="font-serif-prose text-[12.5px] tracking-[0.08em] text-[#868B90]">
-          显像管灯丝已切断 · 轻触屏幕任意处重新开机
+        <p className="font-serif-prose text-[12.5px] tracking-[0.08em] text-[#9EA3A8]">
+          {signOffLabel ?? '显像管灯丝已切断 · 轻触屏幕任意处重新开机'}
         </p>
-        <span className="mt-4 border border-[#23272B] bg-[#0D0F11] px-3 py-1 font-mono-tech text-[9.5px] tracking-[0.18em] text-[#666B70]">
+        <span className="mt-4 border border-[#23272B] bg-[#0D0F11] px-3 py-1.5 font-mono-tech text-[9.5px] tracking-[0.18em] text-[#868B90]">
           TAP TO POWER ON
         </span>
       </div>
