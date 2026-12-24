@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { Trash2, Upload, Radio, Volume2, X } from 'lucide-react';
+import { Trash2, Upload, Radio, Volume2, X, ChevronDown, SlidersHorizontal } from 'lucide-react';
 import { POSTCARDS } from '../data/postcards';
 import { PUBLIC_STATIONS } from '../data/stations';
+import { ClueId, CLUES } from '../data/clues';
 import { CassetteDeck } from './CassetteDeck';
+import { ClueBoard } from './ClueBoard';
 
 export interface RecordedClip {
   id: string;
@@ -15,6 +17,7 @@ export interface RecordedClip {
 interface ArchiveViewProps {
   clips: RecordedClip[];
   stampedPostcardIds: string[];
+  discoveredClues: ClueId[];
   isAudioActive: boolean;
   activeFrequency: number;
   activeStationName: string;
@@ -24,6 +27,7 @@ interface ArchiveViewProps {
   onDeleteClip: (id: string) => void;
   onJumpToFrequency: (freq: number) => void;
   onRemoveStamp: (postcardId: string) => void;
+  onOpenEndingLetter: () => void;
   onBindLocalMp3: (stationId: string, file: File) => void;
   onClearLocalMp3: (stationId: string) => void;
   onToggleStatic: () => void;
@@ -33,6 +37,7 @@ interface ArchiveViewProps {
 export const ArchiveView: React.FC<ArchiveViewProps> = ({
   clips,
   stampedPostcardIds,
+  discoveredClues,
   isAudioActive,
   activeFrequency,
   activeStationName,
@@ -42,16 +47,19 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
   onDeleteClip,
   onJumpToFrequency,
   onRemoveStamp,
+  onOpenEndingLetter,
   onBindLocalMp3,
   onClearLocalMp3,
   onToggleStatic,
   onVolumeChange,
 }) => {
-  const [tab, setTab] = useState<'clips' | 'postcards'>('clips');
+  const [tab, setTab] = useState<'clips' | 'postcards' | 'clues'>('clues');
+  const [workshopOpen, setWorkshopOpen] = useState<boolean>(false);
   const [uploadTargetStation, setUploadTargetStation] = useState<string>(PUBLIC_STATIONS[0].id);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const savedPostcards = POSTCARDS.filter((p) => stampedPostcardIds.includes(p.id));
+  const boundCount = Object.keys(boundFiles).length;
 
   const handleTriggerUpload = (stationId: string) => {
     setUploadTargetStation(stationId);
@@ -80,18 +88,33 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         tapeProgress={tapeRatio}
       />
 
-      {/* Segmented Archive Tabs */}
+      {/* Segmented Archive Tabs: Clues Board | Recorded Clips | Saved Postcards */}
       <div
         role="tablist"
         aria-label="录存箱分类"
-        className="mt-3.5 grid grid-cols-2 border border-[#2C3136] bg-[#14171A]"
+        className="mt-3.5 grid grid-cols-3 border border-[#2C3136] bg-[#14171A]"
       >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'clues'}
+          data-testid="archive-tab-clues"
+          onClick={() => setTab('clues')}
+          className={`flex h-10 items-center justify-center gap-1 font-mono-tech text-[10px] tracking-[0.06em] transition-colors ${
+            tab === 'clues'
+              ? 'bg-[#E05A2B] font-semibold text-[#111315]'
+              : 'text-[#868B90] active:text-[#D8D6D0]'
+          }`}
+        >
+          <span>卷宗连线</span>
+          <span>({discoveredClues.length}/{CLUES.length})</span>
+        </button>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'clips'}
           onClick={() => setTab('clips')}
-          className={`flex h-10 items-center justify-center gap-1.5 font-mono-tech text-[11px] tracking-[0.08em] transition-colors ${
+          className={`flex h-10 items-center justify-center gap-1 border-l border-[#2C3136] font-mono-tech text-[10px] tracking-[0.06em] transition-colors ${
             tab === 'clips'
               ? 'bg-[#D8D6D0] font-semibold text-[#111315]'
               : 'text-[#868B90] active:text-[#D8D6D0]'
@@ -105,7 +128,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           role="tab"
           aria-selected={tab === 'postcards'}
           onClick={() => setTab('postcards')}
-          className={`flex h-10 items-center justify-center gap-1.5 border-l border-[#2C3136] font-mono-tech text-[11px] tracking-[0.08em] transition-colors ${
+          className={`flex h-10 items-center justify-center gap-1 border-l border-[#2C3136] font-mono-tech text-[10px] tracking-[0.06em] transition-colors ${
             tab === 'postcards'
               ? 'bg-[#D8D6D0] font-semibold text-[#111315]'
               : 'text-[#868B90] active:text-[#D8D6D0]'
@@ -118,7 +141,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
       {/* Tab Content */}
       <div className="mt-3">
-        {tab === 'clips' ? (
+        {tab === 'clues' ? (
+          <ClueBoard
+            discoveredClues={discoveredClues}
+            onJumpToFrequency={onJumpToFrequency}
+            onOpenEndingLetter={onOpenEndingLetter}
+          />
+        ) : tab === 'clips' ? (
           clips.length === 0 ? (
             <div className="border border-dashed border-[#2C3136] bg-[#15181B] px-4 py-6 text-center">
               <p className="font-mono-tech text-[11px] text-[#868B90]">
@@ -227,16 +256,43 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
         )}
       </div>
 
-      {/* Minimal Industrial Audio Console */}
-      <section className="mt-5 border border-[#2C3136] bg-[#16191C] p-3">
-        <div className="mb-3 flex items-center justify-between border-b border-[#2C3136] pb-2">
-          <span className="font-mono-tech text-[10px] tracking-[0.16em] text-[#D8D6D0]">
-            AUDIO CONSOLE · 本地音频台
-          </span>
-          <span className="font-mono-tech text-[9.5px] text-[#868B90]">
-            LOCAL BLOB ONLY
-          </span>
-        </div>
+      {/* Collapsible Tape Workshop & Local Audio Console (default collapsed to keep Archive clean) */}
+      <section className="mt-5 border border-[#2C3136] bg-[#16191C]">
+        <button
+          type="button"
+          onClick={() => setWorkshopOpen((prev) => !prev)}
+          aria-expanded={workshopOpen}
+          data-testid="tape-workshop-toggle"
+          className="flex w-full items-center justify-between gap-2 px-3 py-3 text-left transition-colors active:bg-[#1B1E21] focus-visible:outline-1 focus-visible:outline-[#E05A2B]"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center border border-[#2C3136] bg-[#111315] text-[#E05A2B]">
+              <SlidersHorizontal size={13} strokeWidth={1.25} />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-display-ind text-[12.5px] font-semibold tracking-wide text-[#D8D6D0]">
+                  磁带灌录 / 音频工坊
+                </span>
+                {boundCount > 0 && (
+                  <span className="bg-[#E05A2B]/15 px-1.5 py-0.5 font-mono-tech text-[8.5px] text-[#E05A2B]">
+                    {boundCount} MP3
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 truncate font-mono-tech text-[9px] tracking-[0.1em] text-[#868B90]">
+                TAPE WORKSHOP · 底噪 / 音量 / 本地音频灌录
+              </p>
+            </div>
+          </div>
+          <ChevronDown
+            size={15}
+            strokeWidth={1.25}
+            className={`shrink-0 text-[#868B90] transition-transform duration-200 ${
+              workshopOpen ? 'rotate-180 text-[#E05A2B]' : ''
+            }`}
+          />
+        </button>
 
         {/* Hidden local file input */}
         <input
@@ -248,111 +304,115 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           aria-label="选择本地 MP3 音频文件"
         />
 
-        {/* Static floor toggle & Master ambient volume */}
-        <div className="space-y-3 border-b border-[#2C3136] pb-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[12px] font-medium text-[#D8D6D0]">静电底噪开关</p>
-              <p className="font-mono-tech text-[9.5px] text-[#868B90]">
-                SHORTWAVE STATIC &amp; TAPE HISS
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={staticEnabled}
-              aria-label="切换静电底噪开关"
-              onClick={onToggleStatic}
-              className={`flex h-8 min-w-[68px] items-center justify-between border px-2 font-mono-tech text-[10px] transition-colors ${
-                staticEnabled
-                  ? 'border-[#E05A2B] bg-[#E05A2B]/15 text-[#E05A2B]'
-                  : 'border-[#2C3136] bg-[#111315] text-[#868B90]'
-              }`}
-            >
-              <span>{staticEnabled ? 'ON' : 'OFF'}</span>
-              <span
-                className={`h-2.5 w-2.5 ${
-                  staticEnabled ? 'bg-[#E05A2B]' : 'bg-[#3A4046]'
-                }`}
-              />
-            </button>
-          </div>
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label
-                htmlFor="ambient-volume-slider"
-                className="flex items-center gap-1.5 text-[12px] font-medium text-[#D8D6D0]"
-              >
-                <Volume2 size={13} strokeWidth={1.25} className="text-[#868B90]" />
-                <span>环境音量</span>
-              </label>
-              <span className="font-mono-tech text-[10.5px] text-[#D8D6D0]">
-                {Math.round(volume * 100)}%
-              </span>
-            </div>
-            <input
-              id="ambient-volume-slider"
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={volume}
-              onChange={(e) => onVolumeChange(Number(e.target.value))}
-              className="p94-slider w-full"
-            />
-          </div>
-        </div>
-
-        {/* Per-Station Local MP3 Binding */}
-        <div className="mt-3">
-          <p className="mb-2 font-mono-tech text-[9.5px] tracking-[0.12em] text-[#868B90]">
-            导入本地 MP3（单频道独立循环淡入淡出）
-          </p>
-          <div className="space-y-1.5">
-            {PUBLIC_STATIONS.map((st) => {
-              const boundName = boundFiles[st.id];
-              return (
-                <div
-                  key={st.id}
-                  className="flex items-center justify-between gap-2 border border-[#2C3136] bg-[#111315] px-2.5 py-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 font-mono-tech text-[10.5px]">
-                      <span className="text-[#E05A2B]">{st.frequency.toFixed(1)}</span>
-                      <span className="text-[#D8D6D0]">{st.nameZh}</span>
-                    </div>
-                    <p className="mt-0.5 truncate font-mono-tech text-[9.5px] text-[#868B90]">
-                      {boundName ? boundName : '内置生成式短波原声配乐'}
-                    </p>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1">
-                    {boundName && (
-                      <button
-                        type="button"
-                        onClick={() => onClearLocalMp3(st.id)}
-                        aria-label={`卸载 ${st.nameZh} 本地音频`}
-                        className="flex h-8 w-8 items-center justify-center border border-[#2C3136] bg-[#1B1E21] text-[#868B90] active:text-[#E05A2B]"
-                      >
-                        <X size={12} strokeWidth={1.25} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerUpload(st.id)}
-                      aria-label={`为 ${st.nameZh} 导入本地 MP3`}
-                      className="flex h-8 items-center gap-1 border border-[#2C3136] bg-[#1B1E21] px-2 font-mono-tech text-[9.5px] text-[#D8D6D0] active:border-[#E05A2B]"
-                    >
-                      <Upload size={11} strokeWidth={1.25} />
-                      <span>导入本地 MP3</span>
-                    </button>
-                  </div>
+        {workshopOpen && (
+          <div className="border-t border-[#2C3136] p-3">
+            {/* Static floor toggle & Master ambient volume */}
+            <div className="space-y-3 border-b border-[#2C3136] pb-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[12px] font-medium text-[#D8D6D0]">静电底噪开关</p>
+                  <p className="font-mono-tech text-[9.5px] text-[#868B90]">
+                    SHORTWAVE STATIC &amp; TAPE HISS
+                  </p>
                 </div>
-              );
-            })}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={staticEnabled}
+                  aria-label="切换静电底噪开关"
+                  onClick={onToggleStatic}
+                  className={`flex h-8 min-w-[68px] items-center justify-between border px-2 font-mono-tech text-[10px] transition-colors ${
+                    staticEnabled
+                      ? 'border-[#E05A2B] bg-[#E05A2B]/15 text-[#E05A2B]'
+                      : 'border-[#2C3136] bg-[#111315] text-[#868B90]'
+                  }`}
+                >
+                  <span>{staticEnabled ? 'ON' : 'OFF'}</span>
+                  <span
+                    className={`h-2.5 w-2.5 ${
+                      staticEnabled ? 'bg-[#E05A2B]' : 'bg-[#3A4046]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="ambient-volume-slider"
+                    className="flex items-center gap-1.5 text-[12px] font-medium text-[#D8D6D0]"
+                  >
+                    <Volume2 size={13} strokeWidth={1.25} className="text-[#868B90]" />
+                    <span>环境音量</span>
+                  </label>
+                  <span className="font-mono-tech text-[10.5px] text-[#D8D6D0]">
+                    {Math.round(volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="ambient-volume-slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={volume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  className="p94-slider w-full"
+                />
+              </div>
+            </div>
+
+            {/* Per-Station Local MP3 Binding */}
+            <div className="mt-3">
+              <p className="mb-2 font-mono-tech text-[9.5px] tracking-[0.12em] text-[#868B90]">
+                导入本地 MP3（单频道独立循环淡入淡出 · LOCAL BLOB）
+              </p>
+              <div className="space-y-1.5">
+                {PUBLIC_STATIONS.map((st) => {
+                  const boundName = boundFiles[st.id];
+                  return (
+                    <div
+                      key={st.id}
+                      className="flex items-center justify-between gap-2 border border-[#2C3136] bg-[#111315] px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-mono-tech text-[10.5px]">
+                          <span className="text-[#E05A2B]">{st.frequency.toFixed(1)}</span>
+                          <span className="text-[#D8D6D0]">{st.nameZh}</span>
+                        </div>
+                        <p className="mt-0.5 truncate font-mono-tech text-[9.5px] text-[#868B90]">
+                          {boundName ? boundName : '内置生成式短波原声配乐'}
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {boundName && (
+                          <button
+                            type="button"
+                            onClick={() => onClearLocalMp3(st.id)}
+                            aria-label={`卸载 ${st.nameZh} 本地音频`}
+                            className="flex h-8 w-8 items-center justify-center border border-[#2C3136] bg-[#1B1E21] text-[#868B90] active:text-[#E05A2B]"
+                          >
+                            <X size={12} strokeWidth={1.25} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleTriggerUpload(st.id)}
+                          aria-label={`为 ${st.nameZh} 导入本地 MP3`}
+                          className="flex h-8 items-center gap-1 border border-[#2C3136] bg-[#1B1E21] px-2 font-mono-tech text-[9.5px] text-[#D8D6D0] active:border-[#E05A2B]"
+                        >
+                          <Upload size={11} strokeWidth={1.25} />
+                          <span>导入 MP3</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-        </div>
+        )}
       </section>
     </div>
   );

@@ -41,10 +41,15 @@ test('computeSignalMetrics locks all 5 official stations and drops to 0 in void'
   const approaching = computeSignalMetrics(89.0, MOCK_STATIONS);
   assert.equal(approaching.isLocked, false);
   assert.ok(approaching.signal > 0.2 && approaching.signal < 0.8);
-  assert.ok(approaching.heterodyneHz > 500);
+  assert.ok(approaching.heterodyneHz >= 160 && approaching.heterodyneHz <= 900);
 
   const closer = computeSignalMetrics(88.8, MOCK_STATIONS);
   assert.ok(closer.heterodyneHz < approaching.heterodyneHz);
+  assert.ok(closer.heterodyneHz <= 900);
+
+  // Even near outer skirt of any band, heterodyne must NEVER exceed 900 Hz
+  const outerSkirt = computeSignalMetrics(89.6, MOCK_STATIONS);
+  assert.ok(outerSkirt.heterodyneHz <= 900);
 
   const empty = computeSignalMetrics(99.5, MOCK_STATIONS);
   assert.equal(empty.signal, 0);
@@ -57,15 +62,17 @@ test('hidden 94.0 MHz Number Station locks strictly within ±0.05 MHz and reject
   assert.equal(exact.nearestStation?.id, 'number-station');
   assert.equal(exact.isLocked, true);
   assert.equal(exact.isHiddenLock, true);
+  assert.equal(exact.heterodyneHz, 0);
 
   const edgeInside = computeSignalMetrics(94.04, MOCK_STATIONS);
   assert.equal(edgeInside.nearestStation?.id, 'number-station');
   assert.equal(edgeInside.isLocked, true);
   assert.equal(edgeInside.isHiddenLock, true);
 
-  const edgeOutside = computeSignalMetrics(94.12, MOCK_STATIONS);
+  const edgeOutside = computeSignalMetrics(94.1, MOCK_STATIONS);
   assert.equal(edgeOutside.isLocked, false);
   assert.equal(edgeOutside.isHiddenLock, false);
+  assert.ok(edgeOutside.heterodyneHz <= 900);
 
   // Magnetic snap should NOT pull from 94.3 onto hidden 94.0
   assert.equal(computeMagneticSnap(94.3, MOCK_STATIONS), null);
@@ -73,9 +80,12 @@ test('hidden 94.0 MHz Number Station locks strictly within ±0.05 MHz and reject
   assert.equal(computeMagneticSnap(94.03, MOCK_STATIONS)?.id, 'number-station');
 });
 
-test('computeMagneticSnap captures nearby public station and ignores far bands', () => {
-  const near = computeMagneticSnap(91.75, MOCK_STATIONS);
+test('computeMagneticSnap captures nearby public station within ±0.35 MHz and ignores far bands', () => {
+  const near = computeMagneticSnap(91.74, MOCK_STATIONS);
   assert.equal(near?.id, 'concrete-echo');
+
+  const outsideSnap = computeMagneticSnap(91.85, MOCK_STATIONS);
+  assert.equal(outsideSnap, null);
 
   const railNear = computeMagneticSnap(106.1, MOCK_STATIONS);
   assert.equal(railNear?.id, 'rail-signal');

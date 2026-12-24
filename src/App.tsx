@@ -1,6 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX, ChevronUp, Power } from 'lucide-react';
+import { Volume2, VolumeX, ChevronUp, Power, Clock } from 'lucide-react';
 import { PUBLIC_STATIONS, STATIONS } from './data/stations';
+import {
+  ClockMode,
+  WORLD_ACT_ORDER,
+  WORLD_ACTS,
+  WorldActId,
+  resolveActFromHour,
+} from './data/worldTimeline';
+import { computeSpatialReception } from './data/cityNodes';
+import { CLUE_BY_ID, ClueId } from './data/clues';
+import { UserEchoPostcard, formatEchoBroadcastLine } from './data/postcards';
 import { radioEngine } from './audio/radioEngine';
 import { triggerHaptic } from './utils/haptics';
 import {
@@ -15,14 +25,18 @@ import { CrtPowerOverlay } from './components/CrtPowerOverlay';
 import { RadioVisualizer } from './components/RadioVisualizer';
 import { TuningRuler } from './components/TuningRuler';
 import { BroadcastDrawer } from './components/BroadcastDrawer';
+import { CityGridView } from './components/CityGridView';
 import { PostcardsView } from './components/PostcardsView';
 import { ArchiveView, RecordedClip } from './components/ArchiveView';
+import { EndingLetterModal } from './components/EndingLetterModal';
 import { AppTab, BottomNav } from './components/BottomNav';
 import { VuMeter } from './components/VuMeter';
 import { MiniSpectrum } from './components/MiniSpectrum';
 
 const STORAGE_CLIPS_KEY = 'panel94_recorded_clips_v1';
 const STORAGE_STAMPS_KEY = 'panel94_stamped_postcards_v1';
+const STORAGE_CLUES_KEY = 'panel94_discovered_clues_v1';
+const STORAGE_ECHOES_KEY = 'panel94_user_echoes_v1';
 
 const SEED_CLIP: RecordedClip = {
   id: 'seed-01',
@@ -33,27 +47,15 @@ const SEED_CLIP: RecordedClip = {
     '对面七号楼一百四十四扇窗户里，现在只有五扇还亮着，其中三楼东头那扇已经亮了三个通宵。',
 };
 
-function loadInitialClips(): RecordedClip[] {
-  if (typeof window === 'undefined') return [SEED_CLIP];
+function loadStorageArray<T>(key: string, fallback: T[]): T[] {
+  if (typeof window === 'undefined') return fallback;
   try {
-    const raw = window.localStorage.getItem(STORAGE_CLIPS_KEY);
-    if (!raw) return [SEED_CLIP];
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [SEED_CLIP];
+    return Array.isArray(parsed) ? parsed : fallback;
   } catch {
-    return [SEED_CLIP];
-  }
-}
-
-function loadInitialStamps(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_STAMPS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    return fallback;
   }
 }
 
@@ -74,10 +76,32 @@ export default function App() {
   const [staticEnabled, setStaticEnabled] = useState<boolean>(true);
   const [volume, setVolume] = useState<number>(0.68);
   const [boundFiles, setBoundFiles] = useState<Record<string, string>>({});
-  const clockHoldTimerRef = useRef<number | null>(null);
 
-  // Clock & rotating monologue
-  const [clock, setClock] = useState(() => formatNocturnalClock(new Date()));
+  // Three-Act Living Timeline state (tap top clock to open switcher, long-press to CRT sleep)
+  const [clockMode, setClockMode] = useState<ClockMode>('act2');
+  const [timelineMenuOpen, setTimelineMenuOpen] = useState<boolean>(false);
+  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+  const clockHoldTimerRef = useRef<number | null>(null);
+  const clockDidLongPressRef = useRef<boolean>(false);
+
+  // City Grid Spatial Listener position (defaults to PANEL 94 Tower)
+  const [listenerPos, setListenerPos] = useState<{ x: number; y: number }>({ x: 0.48, y: 0.44 });
+  const [focusedPostcardId, setFocusedPostcardId] = useState<string | null>(null);
+
+  // Cross-frequency Mystery Clues, Ending Letter Modal & Toast
+  const [discoveredClues, setDiscoveredClues] = useState<ClueId[]>(() =>
+    loadStorageArray<ClueId>(STORAGE_CLUES_KEY, [])
+  );
+  const [endingLetterOpen, setEndingLetterOpen] = useState<boolean>(false);
+  const [clueToast, setClueToast] = useState<{ title: string; subtitle: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Anonymous Echo Postcards submitted by user
+  const [userEchoes, setUserEchoes] = useState<UserEchoPostcard[]>(() =>
+    loadStorageArray<UserEchoPostcard>(STORAGE_ECHOES_KEY, [])
+  );
+
+  // Monologue rotation & Broadcast Drawer
   const [monologueIdx, setMonologueIdx] = useState<number>(0);
   const [scrambleTick, setScrambleTick] = useState<number>(1);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -95,8 +119,12 @@ export default function App() {
   });
 
   // Archive data
-  const [clips, setClips] = useState<RecordedClip[]>(loadInitialClips);
-  const [stampedIds, setStampedIds] = useState<string[]>(loadInitialStamps);
+  const [clips, setClips] = useState<RecordedClip[]>(() =>
+    loadStorageArray<RecordedClip>(STORAGE_CLIPS_KEY, [SEED_CLIP])
+  );
+  const [stampedIds, setStampedIds] = useState<string[]>(() =>
+    loadStorageArray<string>(STORAGE_STAMPS_KEY, [])
+  );
 
   // Long-press 1.2s REC button state
   const [recProgress, setRecProgress] = useState<number>(0);
@@ -108,10 +136,47 @@ export default function App() {
   // Preset smooth glide animation ref
   const presetAnimRef = useRef<number | null>(null);
 
+  const autoClock = useMemo(() => formatNocturnalClock(nowDate), [nowDate]);
+  const worldAct: WorldActId = useMemo(() => {
+    if (clockMode !== 'auto') return clockMode;
+    const autoHour = Number(autoClock.timeString.slice(0, 2));
+    return resolveActFromHour(autoHour);
+  }, [clockMode, autoClock.timeString]);
+
+  const actCfg = WORLD_ACTS[worldAct];
+
+  // Live clock display anchored to active act (or natural auto time)
+  const displayTimeString = useMemo(() => {
+    const secs = String(nowDate.getSeconds()).padStart(2, '0');
+    if (clockMode === 'auto') {
+      return autoClock.timeString;
+    }
+    const hh = String(actCfg.baseHour).padStart(2, '0');
+    const mm = String(actCfg.baseMinute).padStart(2, '0');
+    return `${hh}:${mm}:${secs}`;
+  }, [clockMode, autoClock.timeString, actCfg.baseHour, actCfg.baseMinute, nowDate]);
+
   const metrics = useMemo(() => computeSignalMetrics(frequency, STATIONS), [frequency]);
   const activeStation = metrics.nearestStation ?? STATIONS[0];
+  const spatialReception = useMemo(() => computeSpatialReception(listenerPos), [listenerPos]);
+  const actDispatch = actCfg.dispatches[activeStation.id];
+  const allCluesSolved = discoveredClues.length >= 5;
 
-  // Persist archive to localStorage
+  // Build active rolling monologues: Act-specific script + live local Anonymous Echo response on 88.6 & 102.8
+  const activeMonologues = useMemo(() => {
+    const base = [...actDispatch.monologues];
+    if (
+      userEchoes.length > 0 &&
+      (activeStation.id === 'night-shift' || activeStation.id === 'after-lights')
+    ) {
+      const echoBroadcast = formatEchoBroadcastLine(userEchoes[0]);
+      // Insert right after the opening line so the radio naturally reads out the listener's echo!
+      base.splice(1, 0, echoBroadcast);
+    }
+    return base;
+  }, [actDispatch.monologues, activeStation.id, userEchoes]);
+
+  // Persist user collections to localStorage
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_CLIPS_KEY, JSON.stringify(clips));
@@ -128,12 +193,29 @@ export default function App() {
     }
   }, [stampedIds]);
 
-  // Clean up audio engine on unmount
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_CLUES_KEY, JSON.stringify(discoveredClues));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [discoveredClues]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_ECHOES_KEY, JSON.stringify(userEchoes));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [userEchoes]);
+
+  // Clean up timers & audio engine on unmount
   useEffect(() => {
     return () => {
       if (presetAnimRef.current) window.cancelAnimationFrame(presetAnimRef.current);
       if (recHoldRafRef.current) window.cancelAnimationFrame(recHoldRafRef.current);
       if (clockHoldTimerRef.current) window.clearTimeout(clockHoldTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       radioEngine.dispose();
     };
   }, []);
@@ -157,22 +239,39 @@ export default function App() {
     prevLockedRef.current = metrics.isLocked;
   }, [frequency, metrics.isLocked]);
 
+  // Sync Three-Act state to audio engine (94.0 MHz 02:17 broadcast gate)
+  useEffect(() => {
+    radioEngine.setWorldAct(worldAct);
+    setMonologueIdx(0);
+  }, [worldAct]);
+
+  // Sync City Grid spatial proximity & 50Hz thermal plant hum into audio engine
+  useEffect(() => {
+    const stationSpatial = spatialReception.stationStrengths[activeStation.id] ?? 0.8;
+    radioEngine.setSpatialProfile(stationSpatial, spatialReception.thermalHum);
+  }, [spatialReception, activeStation.id]);
+
+  // Attenuate static/hiss >= 85% and silence heterodyne when off TUNER
+  useEffect(() => {
+    radioEngine.setBackgroundTabMode(activeTab !== 'tuner');
+  }, [activeTab]);
+
   // Nocturnal clock (1s tick)
   useEffect(() => {
     const id = window.setInterval(() => {
-      setClock(formatNocturnalClock(new Date()));
+      setNowDate(new Date());
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Rotate anchor monologue sentence every 9 seconds when locked
+  // Rotate anchor monologue sentence every 7.5 seconds when locked
   useEffect(() => {
     if (!metrics.isLocked) return;
     const id = window.setInterval(() => {
-      setMonologueIdx((prev) => (prev + 1) % activeStation.monologues.length);
-    }, 9000);
+      setMonologueIdx((prev) => (prev + 1) % activeMonologues.length);
+    }, 7500);
     return () => window.clearInterval(id);
-  }, [metrics.isLocked, activeStation.monologues.length, activeStation.id]);
+  }, [metrics.isLocked, activeMonologues.length, activeStation.id, worldAct]);
 
   // Rapid scramble tick while signal is degraded (< 0.96)
   useEffect(() => {
@@ -196,7 +295,53 @@ export default function App() {
     return () => window.removeEventListener('deviceorientation', onOrientation);
   }, []);
 
-  // Smoothly animate dial to a preset frequency (gives authentic shortwave sweep!)
+  // Clue discovery handler with chime + toast + persistence
+  const handleDiscoverClue = useCallback(
+    (clueId: ClueId, sourceLabel: string) => {
+      ensureAudioUnlocked();
+      const def = CLUE_BY_ID[clueId];
+      setDiscoveredClues((prev) => {
+        const already = prev.includes(clueId);
+        if (!already) {
+          triggerHaptic('heavy');
+          radioEngine.playClueUnlockChime();
+        } else {
+          triggerHaptic('light');
+        }
+        const nextCount = already ? prev.length : prev.length + 1;
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        setClueToast({
+          title: already
+            ? `已收录卷宗 · ${def.code}（${def.shortLabel}）`
+            : `新线索入卷 [${nextCount}/5] · ${def.code}（${def.shortLabel}）`,
+          subtitle: nextCount >= 5 ? '五组电文已全解译！前往录存箱开启 1999 年退信' : sourceLabel,
+        });
+        toastTimerRef.current = window.setTimeout(() => setClueToast(null), 3800);
+        return already ? prev : [...prev, clueId];
+      });
+    },
+    [ensureAudioUnlocked]
+  );
+
+  // Submit Anonymous Echo Postcard -> persist & immediately queue into 88.6 / 102.8 broadcast
+  const handleSubmitEcho = useCallback(
+    (echoInput: Omit<UserEchoPostcard, 'id' | 'createdAt'>) => {
+      ensureAudioUnlocked();
+      triggerHaptic('heavy');
+      radioEngine.playStampThud();
+      const created: UserEchoPostcard = {
+        ...echoInput,
+        id: `echo-${Date.now()}`,
+        createdAt: `${actCfg.timeLabel} · ${actCfg.titleZh}`,
+      };
+      setUserEchoes((prev) => [created, ...prev]);
+      // Queue monologueIdx to 1 so when user tunes back to 88.6 or 102.8, their echo response plays immediately!
+      setMonologueIdx(1);
+    },
+    [ensureAudioUnlocked, actCfg.timeLabel, actCfg.titleZh]
+  );
+
+  // Smoothly animate dial to a preset frequency
   const tuneSmoothlyTo = useCallback(
     (targetFreq: number) => {
       ensureAudioUnlocked();
@@ -214,6 +359,7 @@ export default function App() {
       const startTime = performance.now();
       const duration = Math.min(540, Math.max(240, Math.abs(clampedTarget - startFreq) * 46));
       let lastDetent = Math.round(startFreq * 10);
+      radioEngine.setTuningActive(true);
 
       const step = (now: number) => {
         const p = Math.min(1, (now - startTime) / duration);
@@ -230,6 +376,7 @@ export default function App() {
           presetAnimRef.current = window.requestAnimationFrame(step);
         } else {
           setFrequency(clampedTarget);
+          radioEngine.setTuningActive(false);
           presetAnimRef.current = null;
         }
       };
@@ -252,6 +399,10 @@ export default function App() {
     radioEngine.playTick();
   }, []);
 
+  const handleRulerTuningActive = useCallback((active: boolean) => {
+    radioEngine.setTuningActive(active);
+  }, []);
+
   const handleToggleMute = () => {
     ensureAudioUnlocked();
     const nextMuted = !muted;
@@ -267,6 +418,7 @@ export default function App() {
     radioEngine.playPowerOffCrt();
     radioEngine.setPoweredOff(true);
     setDrawerOpen(false);
+    setTimelineMenuOpen(false);
     setPoweredOff(true);
   }, [ensureAudioUnlocked]);
 
@@ -279,12 +431,28 @@ export default function App() {
     setBooted(false);
   }, [ensureAudioUnlocked]);
 
+  // Top Clock: short tap toggles Three-Act Timeline Bar; long-press triggers CRT sleep!
   const handleClockPointerDown = () => {
+    clockDidLongPressRef.current = false;
     if (clockHoldTimerRef.current) window.clearTimeout(clockHoldTimerRef.current);
     clockHoldTimerRef.current = window.setTimeout(() => {
       clockHoldTimerRef.current = null;
+      clockDidLongPressRef.current = true;
       handlePowerOff();
     }, 650);
+  };
+
+  const handleClockPointerUp = () => {
+    if (clockHoldTimerRef.current) {
+      window.clearTimeout(clockHoldTimerRef.current);
+      clockHoldTimerRef.current = null;
+    }
+    if (!clockDidLongPressRef.current) {
+      ensureAudioUnlocked();
+      triggerHaptic('tick');
+      radioEngine.playTick();
+      setTimelineMenuOpen((prev) => !prev);
+    }
   };
 
   const handleClockPointerCancel = () => {
@@ -294,11 +462,19 @@ export default function App() {
     }
   };
 
+  const handleSelectClockMode = (mode: ClockMode) => {
+    ensureAudioUnlocked();
+    triggerHaptic('light');
+    radioEngine.playTick();
+    setClockMode(mode);
+    setTimelineMenuOpen(false);
+  };
+
   // Current displayed monologue line (scrambled when signal < 0.96)
   const rawMonologue =
     metrics.signal < 0.14
       ? '空白频段 · 仅检测到北方工业区夜间电离层底噪'
-      : activeStation.monologues[monologueIdx % activeStation.monologues.length];
+      : activeMonologues[monologueIdx % activeMonologues.length];
 
   const displayedMonologue = useMemo(
     () => scrambleText(rawMonologue, metrics.signal, scrambleTick),
@@ -314,14 +490,14 @@ export default function App() {
       id: `clip-${Date.now()}`,
       frequency: Number(frequency.toFixed(1)),
       stationName: metrics.isLocked ? activeStation.nameZh : '空频杂波采样',
-      timestamp: clock.timeString,
+      timestamp: displayTimeString,
       excerpt: rawMonologue,
     };
 
     setClips((prev) => [newClip, ...prev]);
     setRecSavedFlash(true);
     window.setTimeout(() => setRecSavedFlash(false), 1600);
-  }, [activeStation.nameZh, clock.timeString, frequency, metrics.isLocked, rawMonologue]);
+  }, [activeStation.nameZh, displayTimeString, frequency, metrics.isLocked, rawMonologue]);
 
   const stopRecHold = useCallback(() => {
     if (recHoldRafRef.current) {
@@ -404,7 +580,15 @@ export default function App() {
 
   const handleJumpFromOtherTab = (targetFreq: number) => {
     setActiveTab('tuner');
+    setTimelineMenuOpen(false);
     tuneSmoothlyTo(targetFreq);
+  };
+
+  const handleOpenPostcardFromGrid = (postcardId: string) => {
+    ensureAudioUnlocked();
+    triggerHaptic('tick');
+    setFocusedPostcardId(postcardId);
+    setActiveTab('postcards');
   };
 
   const handleBindLocalMp3 = (stationId: string, file: File) => {
@@ -443,21 +627,31 @@ export default function App() {
     triggerHaptic('tick');
     radioEngine.playTick();
     setDrawerOpen(false);
+    setTimelineMenuOpen(false);
     setActiveTab(tab);
   };
 
   // Compact signal bar count (0..4)
-  const signalBars = metrics.isLocked ? 4 : metrics.signal > 0.65 ? 3 : metrics.signal > 0.35 ? 2 : metrics.signal > 0.12 ? 1 : 0;
+  const signalBars = metrics.isLocked
+    ? 4
+    : metrics.signal > 0.65
+      ? 3
+      : metrics.signal > 0.35
+        ? 2
+        : metrics.signal > 0.12
+          ? 1
+          : 0;
 
   return (
     <div
       className="flex h-[100dvh] w-screen items-center justify-center overflow-hidden bg-[#0A0B0C]"
       onPointerDown={ensureAudioUnlocked}
     >
-      {/* Responsive Android Device Frame: Full-bleed on mobile, refined 390×844 metallic frame on desktop */}
+      {/* Responsive Android Device Frame */}
       <main
         data-testid="panel94-shell"
         data-station={activeStation.id}
+        data-act={worldAct}
         data-locked={metrics.isLocked ? 'true' : 'false'}
         data-hidden-lock={metrics.isHiddenLock ? 'true' : 'false'}
         className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#111315] text-[#D8D6D0] sm:h-[844px] sm:max-h-[95dvh] sm:w-[390px] sm:border sm:border-[#343A40] sm:shadow-[0_28px_90px_rgba(0,0,0,0.85),0_0_0_1px_rgba(216,214,208,0.06)]"
@@ -474,28 +668,37 @@ export default function App() {
         {/* CRT Power-Off / Sleep Easter Egg Overlay */}
         {poweredOff && <CrtPowerOverlay onWake={handlePowerOn} />}
 
-        {/* Top Minimal Industrial Status Bar */}
-        <header className="pt-safe flex h-[44px] shrink-0 items-center justify-between border-b border-[#2C3136] bg-[#111315] px-3.5">
-          <div className="flex items-center gap-2">
+        {/* Top Minimal Industrial Status Bar with Interactive 3-Act Clock */}
+        <header className="pt-safe relative z-30 flex h-[44px] shrink-0 items-center justify-between border-b border-[#2C3136] bg-[#111315] px-3">
+          <div className="flex items-center gap-1.5">
             <span className="inline-block h-2 w-2 bg-[#E05A2B]" aria-hidden="true" />
-            <span className="font-mono-tech text-[11.5px] font-bold tracking-[0.18em] text-[#D8D6D0] whitespace-nowrap">
+            <span className="font-mono-tech text-[11px] font-bold tracking-[0.16em] text-[#D8D6D0] whitespace-nowrap">
               PANEL 94
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Live simulated nocturnal broadcast clock (long-press triggers CRT sleep) */}
-            <time
-              aria-label="电台深夜值班时钟，长按进入显像管休眠"
-              title="长按进入显像管关机休眠"
+          <div className="flex items-center gap-1.5">
+            {/* Interactive Three-Act Clock Button (tap = switch 23:00 / 02:00 / 04:40, hold = CRT sleep) */}
+            <button
+              type="button"
+              data-testid="clock-act-toggle"
+              aria-label={`当前时段 ${actCfg.timeLabel} ${actCfg.titleZh}，轻触切换深夜三幕，长按显像管休眠`}
+              aria-expanded={timelineMenuOpen}
+              title="轻触切换深夜三幕 / 长按显像管休眠"
               onPointerDown={handleClockPointerDown}
-              onPointerUp={handleClockPointerCancel}
+              onPointerUp={handleClockPointerUp}
               onPointerLeave={handleClockPointerCancel}
               onPointerCancel={handleClockPointerCancel}
-              className="cursor-pointer font-mono-tech text-[10.5px] tracking-[0.1em] text-[#868B90] active:text-[#D8D6D0]"
+              className={`flex h-7 items-center gap-1.5 border px-2 font-mono-tech text-[10px] tracking-[0.06em] transition-colors ${
+                timelineMenuOpen
+                  ? 'border-[#E05A2B] bg-[#E05A2B]/15 text-[#ECEAE4]'
+                  : 'border-[#2C3136] bg-[#16191D] text-[#C8CBCF] active:border-[#E05A2B]'
+              }`}
             >
-              {clock.timeString}
-            </time>
+              <Clock size={10} strokeWidth={1.25} className="text-[#E05A2B]" />
+              <span>{displayTimeString}</span>
+              <span className="text-[9px] text-[#E05A2B]">{actCfg.titleZh}</span>
+            </button>
 
             {/* Compact real-time signal strength bars */}
             <div
@@ -551,17 +754,83 @@ export default function App() {
           </div>
         </header>
 
+        {/* Collapsible Three-Act Timeline Switcher Strip */}
+        {timelineMenuOpen && (
+          <div
+            data-testid="timeline-act-bar"
+            className="relative z-30 shrink-0 border-b border-[#E05A2B]/55 bg-[#15181C] px-3 py-2"
+          >
+            <div className="mb-1.5 flex items-center justify-between font-mono-tech text-[8.5px] tracking-[0.12em] text-[#868B90]">
+              <span>流动的深夜三幕 · NOCTURNAL TIMELINE</span>
+              <span className="text-[#D8D6D0]">{actCfg.tempC.toFixed(1)}°C · {actCfg.pressureMpa.toFixed(3)} MPa</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {WORLD_ACT_ORDER.map((actId) => {
+                const item = WORLD_ACTS[actId];
+                const selected = clockMode === actId;
+                return (
+                  <button
+                    key={actId}
+                    type="button"
+                    data-testid={`select-${actId}`}
+                    onClick={() => handleSelectClockMode(actId)}
+                    className={`flex flex-col items-center border py-1.5 font-mono-tech transition-colors ${
+                      selected
+                        ? 'border-[#E05A2B] bg-[#E05A2B]/18 text-[#F2EFE9]'
+                        : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
+                    }`}
+                  >
+                    <span className={`text-[10px] font-bold ${selected ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'}`}>
+                      {item.timeLabel}
+                    </span>
+                    <span className="mt-0.5 text-[9px]">{item.titleZh}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => handleSelectClockMode('auto')}
+                className={`flex flex-col items-center border py-1.5 font-mono-tech transition-colors ${
+                  clockMode === 'auto'
+                    ? 'border-[#E05A2B] bg-[#E05A2B]/18 text-[#F2EFE9]'
+                    : 'border-[#2C3136] bg-[#111315] text-[#868B90] active:text-[#D8D6D0]'
+                }`}
+              >
+                <span className={`text-[10px] font-bold ${clockMode === 'auto' ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'}`}>
+                  AUTO
+                </span>
+                <span className="mt-0.5 text-[9px]">自然推进</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Clue Unlocked Toast Overlay */}
+        {clueToast && (
+          <div
+            data-testid="clue-toast"
+            className="pointer-events-none absolute inset-x-3 top-[52px] z-50 border border-[#E05A2B] bg-[#141110]/96 px-3 py-2 shadow-[0_12px_30px_rgba(0,0,0,0.85)]"
+          >
+            <div className="font-mono-tech text-[10px] font-semibold tracking-[0.08em] text-[#E05A2B]">
+              {clueToast.title}
+            </div>
+            <div className="mt-0.5 font-serif-prose text-[11px] text-[#ECEAE4]">
+              {clueToast.subtitle}
+            </div>
+          </div>
+        )}
+
         {/* Active Tab Viewport */}
         {activeTab === 'tuner' && (
           <div className="flex min-h-0 flex-1 flex-col">
-            {/* Upper ~58%: Real-Time Canvas Viewport with Parallax Reticle & Anchor Monologue */}
+            {/* Upper ~55%: Real-Time Canvas Viewport with Three-Act Atmosphere & Anchor Monologue */}
             <section
               aria-label="短波频道实时视口"
               onPointerDown={handleViewportPointerDown}
               onPointerMove={handleViewportPointerMove}
               onPointerUp={handleViewportPointerEnd}
               onPointerLeave={handleViewportPointerEnd}
-              className="relative flex-[57] min-h-0 overflow-hidden border-b border-[#2C3136]"
+              className="relative flex-[55] min-h-0 overflow-hidden border-b border-[#2C3136]"
             >
               <RadioVisualizer
                 mode={activeStation.id}
@@ -570,9 +839,11 @@ export default function App() {
                 lockFlashNonce={lockFlashNonce}
                 parallaxX={parallax.x}
                 parallaxY={parallax.y}
+                worldAct={worldAct}
+                allCluesSolved={allCluesSolved}
               />
 
-              {/* Foreground glass crosshair reticle shifting slightly opposite to depth */}
+              {/* Foreground glass crosshair reticle */}
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-2.5 transition-transform duration-150 ease-out"
@@ -580,7 +851,6 @@ export default function App() {
                   transform: `translate3d(${(-parallax.x * 5).toFixed(1)}px, ${(-parallax.y * 4).toFixed(1)}px, 0)`,
                 }}
               >
-                {/* 4 corner hairline brackets */}
                 <span
                   className={`absolute top-0 left-0 h-3 w-3 border-t border-l transition-colors ${
                     metrics.isLocked ? 'border-[#E05A2B]' : 'border-[#868B90]/60'
@@ -617,7 +887,9 @@ export default function App() {
                       }`}
                     >
                       {metrics.isHiddenLock
-                        ? 'CLASSIFIED'
+                        ? allCluesSolved
+                          ? 'DECRYPTED'
+                          : 'CLASSIFIED'
                         : metrics.isLocked
                           ? 'SIGNAL LOCKED'
                           : 'TUNING NOISE'}
@@ -635,8 +907,8 @@ export default function App() {
                 </div>
 
                 <div className="shrink-0 text-right font-mono-tech text-[9.5px] leading-tight tracking-[0.08em] text-[#D8D6D0]/90">
-                  <div className="bg-[#111315]/75 px-1.5 py-0.5 whitespace-nowrap">
-                    {activeStation.compactTelemetry}
+                  <div className="bg-[#111315]/80 px-1.5 py-0.5 whitespace-nowrap">
+                    {actDispatch.compactTelemetry}
                   </div>
                   {boundFiles[activeStation.id] && (
                     <div className="mt-1 bg-[#111315]/80 px-1.5 py-0.5 text-[8.5px] text-[#E05A2B] whitespace-nowrap">
@@ -646,7 +918,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Bottom Viewport Overlay: Live Anchor Monologue (clickable to open Broadcast Drawer) */}
+              {/* Bottom Viewport Overlay: Live Act Anchor Monologue */}
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#111315] via-[#111315]/88 to-transparent px-4 pt-10 pb-3">
                 <button
                   type="button"
@@ -655,17 +927,23 @@ export default function App() {
                     triggerHaptic('light');
                     setDrawerOpen(true);
                   }}
-                  aria-label="展开当前频道完整夜间广播文稿"
+                  aria-label="展开当前频道完整夜间广播卷宗"
                   className="group w-full text-left focus-visible:outline-1 focus-visible:outline-[#E05A2B]"
                 >
                   <div className="mb-1 flex items-center justify-between font-mono-tech text-[9px] tracking-[0.14em] text-[#868B90]">
                     <span>
-                      {metrics.isHiddenLock ? 'CIPHER LOG' : 'VOICE LOG'} ·{' '}
-                      {String((monologueIdx % activeStation.monologues.length) + 1).padStart(2, '0')}/
-                      {String(activeStation.monologues.length).padStart(2, '0')}
+                      {actCfg.actCode} · {actCfg.timeLabel} ·{' '}
+                      {String((monologueIdx % activeMonologues.length) + 1).padStart(2, '0')}/
+                      {String(activeMonologues.length).padStart(2, '0')}
                     </span>
-                    <span className="flex items-center gap-0.5 text-[#D8D6D0]/80 group-active:text-[#E05A2B]">
-                      <span>{metrics.isHiddenLock ? '读取《给守夜人的信》' : '展开文稿'}</span>
+                    <span className="flex items-center gap-0.5 text-[#D8D6D0]/85 group-active:text-[#E05A2B]">
+                      <span>
+                        {metrics.isHiddenLock
+                          ? allCluesSolved
+                            ? '开启 1999 退信终章'
+                            : '展开暗频卷宗'
+                          : '展开节目卷宗'}
+                      </span>
                       <ChevronUp size={11} strokeWidth={1.25} />
                     </span>
                   </div>
@@ -679,10 +957,10 @@ export default function App() {
               </div>
             </section>
 
-            {/* Lower ~43% (One-Hand Thumb Zone): Frequency Readout + Mini Spectrum & VU + Physical Ruler + 5 Presets & REC */}
+            {/* Lower ~45% (One-Hand Thumb Zone) */}
             <section
               aria-label="单手调频操作台"
-              className="flex flex-[43] flex-col justify-between bg-[#111315] px-3.5 pt-2 pb-2.5"
+              className="flex flex-[45] flex-col justify-between bg-[#111315] px-3.5 pt-2 pb-2.5"
             >
               {/* Frequency Giant Display + Mini Audio Spectrum Screen & Compact VU Cluster */}
               <div className="flex items-end justify-between gap-2">
@@ -700,7 +978,7 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* Unified Instrument Telemetry Cluster: 16-Band FFT Mini Spectrum + Compact VU Strip */}
+                {/* Unified Instrument Telemetry Cluster */}
                 <div className="flex flex-col items-end gap-1">
                   <MiniSpectrum
                     signal={metrics.signal}
@@ -718,11 +996,12 @@ export default function App() {
                   onFrequencyChange={handleRulerFreqChange}
                   onTickStep={handleRulerTick}
                   onUserInteract={ensureAudioUnlocked}
+                  onTuningActiveChange={handleRulerTuningActive}
                 />
               </div>
 
-              {/* 5 Official Quick-Jump Channel Presets (94.0 MHz remains strictly hidden) */}
-              <div className="grid grid-cols-5 gap-1">
+              {/* 5 Official Quick-Jump Channel Presets (94.0 remains hidden) */}
+              <div className="grid grid-cols-5 gap-1.5">
                 {PUBLIC_STATIONS.map((st) => {
                   const isCurrent = Math.abs(frequency - st.frequency) < 0.08;
                   return (
@@ -732,20 +1011,30 @@ export default function App() {
                       onClick={() => tuneSmoothlyTo(st.frequency)}
                       aria-label={`切换至 ${st.frequency.toFixed(1)} 兆赫 ${st.nameZh}`}
                       aria-pressed={isCurrent}
-                      className={`flex h-[38px] flex-col items-center justify-center border px-0.5 transition-colors focus-visible:outline-1 focus-visible:outline-[#E05A2B] ${
+                      className={`relative flex h-[46px] flex-col items-center justify-center overflow-hidden border px-0.5 transition-colors focus-visible:outline-1 focus-visible:outline-[#E05A2B] ${
                         isCurrent
-                          ? 'border-[#E05A2B] bg-[#1B1E21] text-[#D8D6D0]'
-                          : 'border-[#2C3136] bg-[#15181B] text-[#868B90] active:border-[#868B90] active:text-[#D8D6D0]'
+                          ? 'border-[#E05A2B] bg-[#202428] text-[#F2EFE9]'
+                          : 'border-[#32383F] bg-[#16191D] text-[#C4C8CC] active:border-[#868B90] active:text-[#F2EFE9]'
                       }`}
                     >
                       <span
-                        className={`font-mono-tech text-[10.5px] font-semibold leading-none ${
-                          isCurrent ? 'text-[#E05A2B]' : 'text-[#D8D6D0]'
+                        aria-hidden="true"
+                        className={`absolute inset-x-0 top-0 h-[2px] ${
+                          isCurrent ? 'bg-[#E05A2B]' : 'bg-transparent'
+                        }`}
+                      />
+                      <span
+                        className={`font-mono-tech text-[11.5px] font-bold leading-none tracking-[-0.02em] ${
+                          isCurrent ? 'text-[#E05A2B]' : 'text-[#ECEAE4]'
                         }`}
                       >
                         {st.frequency.toFixed(1)}
                       </span>
-                      <span className="mt-1 text-[9px] leading-none tracking-tight whitespace-nowrap">
+                      <span
+                        className={`mt-1.5 text-[10.5px] leading-none font-medium tracking-tight whitespace-nowrap ${
+                          isCurrent ? 'text-[#F2EFE9]' : 'text-[#AEB3B8]'
+                        }`}
+                      >
                         {st.nameZh}
                       </span>
                     </button>
@@ -753,7 +1042,7 @@ export default function App() {
                 })}
               </div>
 
-              {/* Bottom Thumb Bar: Long-Press 1.2s REC + Expand Full Broadcast Script */}
+              {/* Bottom Thumb Bar: Long-Press 1.2s REC + Open Documentary Broadcast Drawer */}
               <div className="mt-2 grid grid-cols-12 gap-2">
                 <button
                   type="button"
@@ -766,7 +1055,6 @@ export default function App() {
                   style={{ touchAction: 'none' }}
                   className="cut-corner-sm relative col-span-7 flex h-[44px] items-center justify-between overflow-hidden border border-[#E05A2B]/80 bg-[#1B1E21] px-3 focus-visible:outline-1 focus-visible:outline-[#E05A2B]"
                 >
-                  {/* Charge progress bar */}
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-y-0 left-0 bg-[#E05A2B]/30"
@@ -801,11 +1089,7 @@ export default function App() {
                     setDrawerOpen(true);
                   }}
                   data-testid="open-script-button"
-                  aria-label={
-                    metrics.isHiddenLock
-                      ? '打开隐藏信件《给守夜人的信》'
-                      : '打开完整广播文稿与气象记录'
-                  }
+                  aria-label="打开完整广播卷宗与气象折线图"
                   className={`col-span-5 flex h-[44px] items-center justify-center gap-1 border px-2 font-mono-tech text-[10.5px] tracking-[0.06em] whitespace-nowrap focus-visible:outline-1 focus-visible:outline-[#E05A2B] ${
                     metrics.isHiddenLock
                       ? 'border-[#E05A2B] bg-[#E05A2B]/15 text-[#E05A2B]'
@@ -813,19 +1097,37 @@ export default function App() {
                   }`}
                 >
                   <ChevronUp size={13} strokeWidth={1.25} className="text-[#E05A2B]" />
-                  <span>{metrics.isHiddenLock ? '给守夜人的信' : '节目文稿'}</span>
+                  <span>{metrics.isHiddenLock ? '94.0 卷宗' : '节目卷宗'}</span>
                 </button>
               </div>
             </section>
           </div>
         )}
 
+        {activeTab === 'grid' && (
+          <CityGridView
+            listenerPos={listenerPos}
+            worldAct={worldAct}
+            discoveredClues={discoveredClues}
+            onListenerMove={setListenerPos}
+            onTuneToFrequency={handleJumpFromOtherTab}
+            onOpenPostcard={handleOpenPostcardFromGrid}
+            onDiscoverClue={handleDiscoverClue}
+          />
+        )}
+
         {activeTab === 'postcards' && (
           <PostcardsView
             stampedIds={stampedIds}
+            discoveredClues={discoveredClues}
+            userEchoes={userEchoes}
+            focusedPostcardId={focusedPostcardId}
+            onClearFocusedPostcard={() => setFocusedPostcardId(null)}
             onToggleStamp={handleToggleStamp}
             onFlipCard={handleFlipCard}
             onTuneToFrequency={handleJumpFromOtherTab}
+            onDiscoverClue={handleDiscoverClue}
+            onSubmitEcho={handleSubmitEcho}
           />
         )}
 
@@ -833,6 +1135,7 @@ export default function App() {
           <ArchiveView
             clips={clips}
             stampedPostcardIds={stampedIds}
+            discoveredClues={discoveredClues}
             isAudioActive={!muted && (audioUnlocked || metrics.isLocked)}
             activeFrequency={frequency}
             activeStationName={activeStation.nameZh}
@@ -845,6 +1148,7 @@ export default function App() {
             }}
             onJumpToFrequency={handleJumpFromOtherTab}
             onRemoveStamp={handleToggleStamp}
+            onOpenEndingLetter={() => setEndingLetterOpen(true)}
             onBindLocalMp3={handleBindLocalMp3}
             onClearLocalMp3={handleClearLocalMp3}
             onToggleStatic={handleToggleStatic}
@@ -852,20 +1156,40 @@ export default function App() {
           />
         )}
 
-        {/* Custom Ultra-Thin Industrial Ruler Bottom Navigation */}
+        {/* 4-Entry Ultra-Thin Industrial Ruler Bottom Navigation */}
         <BottomNav
           activeTab={activeTab}
           clipBadgeCount={clips.length}
+          clueCount={discoveredClues.length}
           onSelectTab={handleSelectTab}
         />
 
-        {/* Layer 2: Broadcast Deep-Dive Spring Drawer */}
+        {/* Layer 2: Pseudo-Documentary Broadcast Deep-Dive Drawer */}
         <BroadcastDrawer
           open={drawerOpen}
           station={activeStation}
+          worldAct={worldAct}
+          discoveredClues={discoveredClues}
           activeParagraphIndex={monologueIdx % activeStation.paragraphs.length}
+          onSelectAct={(act) => handleSelectClockMode(act)}
+          onDiscoverClue={handleDiscoverClue}
+          onOpenEndingLetter={() => {
+            setDrawerOpen(false);
+            setEndingLetterOpen(true);
+          }}
           onSelectParagraph={(idx) => setMonologueIdx(idx)}
           onClose={() => setDrawerOpen(false)}
+        />
+
+        {/* Layer 3: Final Decrypted 1999 Returned Letter Modal */}
+        <EndingLetterModal
+          open={endingLetterOpen}
+          onClose={() => setEndingLetterOpen(false)}
+          onTriggerDawn={() => {
+            setClockMode('act3');
+            setActiveTab('tuner');
+            tuneSmoothlyTo(88.6);
+          }}
         />
       </main>
     </div>

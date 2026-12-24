@@ -319,27 +319,37 @@ export const PostcardPoster: React.FC<PostcardPosterProps> = ({ postcard, stampe
         </g>
       </svg>
 
+      {/* Soft local dark gradient scrims so orange geometric lines never slice across typography */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(ellipse 56% 42% at 14% 12%, rgba(17,19,21,0.86) 0%, rgba(17,19,21,0.45) 58%, rgba(17,19,21,0) 100%), radial-gradient(ellipse 76% 52% at 18% 92%, rgba(17,19,21,0.94) 0%, rgba(17,19,21,0.72) 55%, rgba(17,19,21,0) 100%)',
+        }}
+      />
+
       {/* Crisp typography overlay on poster front */}
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3.5">
         <div className="flex items-start justify-between">
-          <div>
+          <div className="inline-block bg-[#111315]/55 px-1.5 py-1 backdrop-blur-[1px]">
             <span className="inline-block bg-[#D8D6D0] px-1.5 py-0.5 font-mono-tech text-[9.5px] font-semibold tracking-[0.14em] text-[#111315]">
               {districtCode}
             </span>
-            <p className="mt-1 font-mono-tech text-[9.5px] tracking-[0.1em] text-[#868B90]">
+            <p className="mt-1 font-mono-tech text-[9.5px] tracking-[0.1em] text-[#A8ADB2]">
               {coords}
             </p>
           </div>
         </div>
 
-        <div className="max-w-[68%]">
-          <p className="font-mono-tech text-[9px] tracking-[0.18em] text-[#868B90]">
+        <div className="max-w-[70%] bg-gradient-to-r from-[#111315]/82 via-[#111315]/62 to-transparent py-1 pr-3 pl-0.5">
+          <p className="font-mono-tech text-[9px] tracking-[0.18em] text-[#A8ADB2]">
             {postcard.headlineEn}
           </p>
-          <h3 className="mt-0.5 font-display-ind text-[17px] font-semibold tracking-wide text-[#D8D6D0]">
+          <h3 className="mt-0.5 font-display-ind text-[17px] font-semibold tracking-wide text-[#ECEAE4] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
             {postcard.location}
           </h3>
-          <p className="mt-0.5 text-[11px] text-[#868B90]">{postcard.subline}</p>
+          <p className="mt-0.5 text-[11px] text-[#AEB3B8]">{postcard.subline}</p>
         </div>
       </div>
     </div>

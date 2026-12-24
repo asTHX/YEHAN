@@ -1,9 +1,9 @@
 export const FREQ_MIN = 87.5;
 export const FREQ_MAX = 108.0;
 export const SIGNAL_LOCK_THRESHOLD = 0.94;
-export const MAGNETIC_SNAP_RADIUS = 0.45;
+export const MAGNETIC_SNAP_RADIUS = 0.35;
 export const SIGNAL_BANDWIDTH = 0.95;
-export const HIDDEN_STATION_TOLERANCE = 0.055; // strict ±0.05 MHz manual precision
+export const HIDDEN_STATION_TOLERANCE = 0.05; // strict ±0.05 MHz manual precision
 
 export interface StationRef {
   id: string;
@@ -17,7 +17,7 @@ export interface SignalMetrics<T extends StationRef = StationRef> {
   signal: number; // 0 (pure static) -> 1 (dead-on lock)
   isLocked: boolean;
   isHiddenLock: boolean;
-  heterodyneHz: number; // classic shortwave beat whistle frequency (0 when locked or far away)
+  heterodyneHz: number; // gentle shortwave beat whistle frequency (strictly <= 860 Hz, 0 when locked or far away)
 }
 
 /**
@@ -36,9 +36,9 @@ export function formatFrequency(freq: number): string {
 }
 
 /**
- * Compute continuous signal strength, lock state, and heterodyne beat pitch.
+ * Compute continuous signal strength, lock state, and soft heterodyne beat pitch.
  * Supports hidden dark frequencies (e.g., 94.0 MHz Number Station) that require
- * strict manual precision (±0.05 MHz) with an eerie narrow carrier skirt.
+ * strict manual precision (±0.05 MHz) with a narrow cryptic carrier skirt.
  */
 export function computeSignalMetrics<T extends StationRef>(
   freq: number,
@@ -59,7 +59,7 @@ export function computeSignalMetrics<T extends StationRef>(
   for (const st of stations) {
     if (!st.hidden) continue;
     const d = Math.abs(freq - st.frequency);
-    if (d <= HIDDEN_STATION_TOLERANCE) {
+    if (d <= HIDDEN_STATION_TOLERANCE + 1e-6) {
       return {
         nearestStation: st,
         distance: Math.round(d * 1000) / 1000,
@@ -69,17 +69,18 @@ export function computeSignalMetrics<T extends StationRef>(
         heterodyneHz: 0,
       };
     }
-    // Narrow cryptic interference ghost just outside the ±0.05 window (0.055 .. 0.24 MHz)
+    // Narrow cryptic interference ghost just outside ±0.05 MHz (0.05 .. 0.24 MHz)
     if (d < 0.24) {
       const normalized = 1 - (d - HIDDEN_STATION_TOLERANCE) / (0.24 - HIDDEN_STATION_TOLERANCE);
-      const signal = Math.max(0.08, Math.pow(normalized, 2.1) * 0.72);
+      const signal = Math.max(0.08, Math.pow(normalized, 2.2) * 0.68);
       return {
         nearestStation: st,
         distance: Math.round(d * 1000) / 1000,
         signal,
         isLocked: false,
         isHiddenLock: false,
-        heterodyneHz: Math.round(280 + d * 2400),
+        // Strictly gentle low-mid heterodyne <= 760 Hz
+        heterodyneHz: Math.min(760, Math.round(190 + (d / 0.24) * 520)),
       };
     }
   }
@@ -113,15 +114,16 @@ export function computeSignalMetrics<T extends StationRef>(
     const normalized = 1 - minDist / SIGNAL_BANDWIDTH;
     signal = Math.pow(normalized, 1.55);
   }
-  if (minDist <= 0.06) {
+  if (minDist <= 0.055) {
     signal = 1;
   }
 
   const isLocked = signal >= SIGNAL_LOCK_THRESHOLD;
 
+  // Gentle low-pitched heterodyne strictly capped <= 860 Hz (never piercing)
   let heterodyneHz = 0;
-  if (minDist > 0.045 && minDist < 1.35) {
-    heterodyneHz = Math.round(140 + minDist * 1950);
+  if (minDist > 0.05 && minDist < 1.1) {
+    heterodyneHz = Math.min(860, Math.round(160 + (minDist / 1.1) * 680));
   }
 
   return {
@@ -136,17 +138,18 @@ export function computeSignalMetrics<T extends StationRef>(
 
 /**
  * Determine if dial should magnetically snap to a nearby station on release.
- * Hidden stations NEVER auto-capture from standard radius — only micro-seat when
- * the user has already manually aligned within ±0.05 MHz!
+ * Public stations snap crisply within ±0.35 MHz.
+ * Hidden stations NEVER auto-capture from wide radius — only micro-seat when
+ * the user has already manually aligned within ±0.05 MHz.
  */
 export function computeMagneticSnap<T extends StationRef>(
   freq: number,
   stations: readonly T[],
   radius = MAGNETIC_SNAP_RADIUS
 ): T | null {
-  // Check hidden station micro-detent first (±0.055 MHz only)
+  // Check hidden station micro-detent first (±0.05 MHz only)
   for (const st of stations) {
-    if (st.hidden && Math.abs(freq - st.frequency) <= HIDDEN_STATION_TOLERANCE) {
+    if (st.hidden && Math.abs(freq - st.frequency) <= HIDDEN_STATION_TOLERANCE + 1e-6) {
       return st;
     }
   }
@@ -157,7 +160,7 @@ export function computeMagneticSnap<T extends StationRef>(
   for (const st of stations) {
     if (st.hidden) continue;
     const dist = Math.abs(freq - st.frequency);
-    if (dist <= radius && dist < bestDist) {
+    if (dist <= radius + 1e-6 && dist < bestDist) {
       bestDist = dist;
       candidate = st;
     }

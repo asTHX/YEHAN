@@ -14,6 +14,7 @@ interface TuningRulerProps {
   onFrequencyChange: (nextFreq: number) => void;
   onTickStep: () => void;
   onUserInteract: () => void;
+  onTuningActiveChange?: (active: boolean) => void;
 }
 
 const PIXELS_PER_MHZ = 54; // 5.4px per 0.1 MHz tick -> crisp tactile spacing
@@ -24,23 +25,29 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
   onFrequencyChange,
   onTickStep,
   onUserInteract,
+  onTuningActiveChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const freqRef = useRef(frequency);
   const draggingRef = useRef(false);
+  const dragStartXRef = useRef(0);
+  const dragMovedRef = useRef(false);
   const lastClientXRef = useRef(0);
   const lastMoveTimeRef = useRef(0);
   const velocityRef = useRef(0); // MHz / sec
   const snapTargetRef = useRef<number | null>(null);
+  const springVelRef = useRef(0);
   const lastTickIntRef = useRef(Math.round(frequency * 10));
   const rafRef = useRef<number | null>(null);
 
   const onFrequencyChangeRef = useRef(onFrequencyChange);
   const onTickStepRef = useRef(onTickStep);
+  const onTuningActiveChangeRef = useRef(onTuningActiveChange);
   useEffect(() => {
     onFrequencyChangeRef.current = onFrequencyChange;
     onTickStepRef.current = onTickStep;
-  }, [onFrequencyChange, onTickStep]);
+    onTuningActiveChangeRef.current = onTuningActiveChange;
+  }, [onFrequencyChange, onTickStep, onTuningActiveChange]);
 
   useEffect(() => {
     if (!draggingRef.current && snapTargetRef.current === null && Math.abs(velocityRef.current) < 0.01) {
@@ -80,15 +87,27 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
         return;
       }
 
-      // Phase A: Inertial flick decay (weighted machined flywheel)
+      // Phase A: Inertial flick decay (weighted flywheel)
       if (snapTargetRef.current === null && Math.abs(velocityRef.current) > 0.01) {
-        const res = stepInertiaPhysics(freqRef.current, velocityRef.current, dt, 4.6);
+        const res = stepInertiaPhysics(freqRef.current, velocityRef.current, dt, 5.4);
         velocityRef.current = res.velocity;
         emitFreq(res.frequency);
+
+        // Engage crisp magnetic snap immediately once flick slows below 0.55 MHz/s inside ±0.35 MHz
+        const earlySnap =
+          Math.abs(res.velocity) < 0.55 ? computeMagneticSnap(res.frequency, STATIONS) : null;
+        if (earlySnap) {
+          velocityRef.current = 0;
+          springVelRef.current = res.velocity * 0.35;
+          snapTargetRef.current = earlySnap.frequency;
+          rafRef.current = window.requestAnimationFrame(step);
+          return;
+        }
 
         if (res.stopped) {
           const snap = computeMagneticSnap(res.frequency, STATIONS);
           if (snap) {
+            springVelRef.current = 0;
             snapTargetRef.current = snap.frequency;
           } else {
             // Settle cleanly onto nearest 0.1 MHz detent
@@ -101,17 +120,24 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
         return;
       }
 
-      // Phase B: Mechanical magnetic snap into station carrier
+      // Phase B: Crisp mechanical spring snap into exact station frequency (no lingering drift!)
       if (snapTargetRef.current !== null) {
         const target = snapTargetRef.current;
-        const diff = target - freqRef.current;
-        if (Math.abs(diff) < 0.006) {
+        const displacement = target - freqRef.current;
+        // Critically-damped / slightly snappy hardware spring (stiffness 320, damping 28)
+        const accel = displacement * 320 - springVelRef.current * 28;
+        springVelRef.current += accel * dt;
+        const nextFreq = freqRef.current + springVelRef.current * dt;
+
+        if (Math.abs(target - nextFreq) < 0.004 && Math.abs(springVelRef.current) < 0.08) {
           snapTargetRef.current = null;
+          springVelRef.current = 0;
           emitFreq(target);
           rafRef.current = null;
           return;
         }
-        emitFreq(freqRef.current + diff * Math.min(1, dt * 18));
+
+        emitFreq(nextFreq);
         rafRef.current = window.requestAnimationFrame(step);
         return;
       }
@@ -128,9 +154,13 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     onUserInteract();
+    onTuningActiveChangeRef.current?.(true);
     stopPhysicsLoop();
     draggingRef.current = true;
+    dragStartXRef.current = e.clientX;
+    dragMovedRef.current = false;
     snapTargetRef.current = null;
+    springVelRef.current = 0;
     velocityRef.current = 0;
     lastClientXRef.current = e.clientX;
     lastMoveTimeRef.current = performance.now();
@@ -139,6 +169,12 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
+    // 2px tap deadzone prevents accidental finger-lift micro-drift off 106.4 -> 106.3
+    if (!dragMovedRef.current && Math.abs(e.clientX - dragStartXRef.current) < 2) {
+      return;
+    }
+    dragMovedRef.current = true;
+
     const now = performance.now();
     const dx = e.clientX - lastClientXRef.current;
     const dt = Math.max(0.004, (now - lastMoveTimeRef.current) / 1000);
@@ -149,7 +185,7 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
 
     // Low-pass filtered instantaneous velocity for natural flick momentum
     const instVel = deltaFreq / dt;
-    velocityRef.current = velocityRef.current * 0.55 + Math.max(-22, Math.min(22, instVel)) * 0.45;
+    velocityRef.current = velocityRef.current * 0.5 + Math.max(-20, Math.min(20, instVel)) * 0.5;
 
     lastClientXRef.current = e.clientX;
     lastMoveTimeRef.current = now;
@@ -159,6 +195,7 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
+    onTuningActiveChangeRef.current?.(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -166,17 +203,27 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
     }
 
     const timeSinceLastMove = performance.now() - lastMoveTimeRef.current;
-    if (timeSinceLastMove > 90) {
+    if (timeSinceLastMove > 75 || !dragMovedRef.current) {
       velocityRef.current = 0;
     }
 
-    if (Math.abs(velocityRef.current) > 0.35) {
+    // Immediate crisp spring capture if released calmly inside ±0.35 MHz of a station
+    const directSnap = computeMagneticSnap(freqRef.current, STATIONS);
+    if (directSnap && Math.abs(velocityRef.current) < 1.15) {
+      velocityRef.current = 0;
+      springVelRef.current = 0;
+      snapTargetRef.current = directSnap.frequency;
+      startPhysicsLoop();
+      return;
+    }
+
+    if (Math.abs(velocityRef.current) > 0.55) {
       startPhysicsLoop();
     } else {
       velocityRef.current = 0;
-      const snap = computeMagneticSnap(freqRef.current, STATIONS);
-      if (snap) {
-        snapTargetRef.current = snap.frequency;
+      if (directSnap) {
+        springVelRef.current = 0;
+        snapTargetRef.current = directSnap.frequency;
         startPhysicsLoop();
       } else {
         emitFreq(clampFrequency(freqRef.current, true));
@@ -188,6 +235,8 @@ export const TuningRuler: React.FC<TuningRulerProps> = ({
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
       onUserInteract();
+      onTuningActiveChangeRef.current?.(true);
+      onTuningActiveChangeRef.current?.(false);
       stopPhysicsLoop();
       const step = e.shiftKey ? 0.5 : 0.1;
       const dir = e.key === 'ArrowRight' ? 1 : -1;

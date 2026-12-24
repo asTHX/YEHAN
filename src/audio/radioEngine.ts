@@ -1,4 +1,5 @@
 import { Station, STATIONS, VisualizerMode } from '../data/stations';
+import { WorldActId } from '../data/worldTimeline';
 import { computeSignalMetrics } from '../utils/radioMath';
 
 export interface BoundAudioMeta {
@@ -15,25 +16,25 @@ interface BoundChannelNodes {
   fileName: string;
 }
 
-// International Morse pattern for "P A N E L 9 4" (1 = dot, 3 = dash, 0 = gap)
+// International Morse pattern for "P 9 4" in deep, mysterious low-mid shortwave tones (<= 330 Hz)
 const MORSE_PANEL94_SEQ: Array<{ dur: number; on: boolean; freq: number }> = [
   // P (.--.)
-  { dur: 0.11, on: true, freq: 587 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.30, on: true, freq: 587 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.30, on: true, freq: 587 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.11, on: true, freq: 587 }, { dur: 0.28, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 246.94 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.34, on: true, freq: 246.94 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.34, on: true, freq: 246.94 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 246.94 }, { dur: 0.36, on: false, freq: 0 },
   // 9 (----.)
-  { dur: 0.28, on: true, freq: 440 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.28, on: true, freq: 440 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.28, on: true, freq: 440 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.28, on: true, freq: 440 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.11, on: true, freq: 440 }, { dur: 0.28, on: false, freq: 0 },
+  { dur: 0.32, on: true, freq: 220.0 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.32, on: true, freq: 220.0 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.32, on: true, freq: 220.0 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.32, on: true, freq: 220.0 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 220.0 }, { dur: 0.36, on: false, freq: 0 },
   // 4 (....-)
-  { dur: 0.11, on: true, freq: 523 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.11, on: true, freq: 523 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.11, on: true, freq: 523 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.11, on: true, freq: 523 }, { dur: 0.09, on: false, freq: 0 },
-  { dur: 0.32, on: true, freq: 523 }, { dur: 0.65, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 293.66 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 293.66 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 293.66 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.13, on: true, freq: 293.66 }, { dur: 0.11, on: false, freq: 0 },
+  { dur: 0.36, on: true, freq: 293.66 }, { dur: 0.72, on: false, freq: 0 },
 ];
 
 class ShortwaveRadioEngine {
@@ -54,9 +55,13 @@ class ShortwaveRadioEngine {
   private staticFilter: BiquadFilterNode | null = null;
   private staticGain: GainNode | null = null;
 
-  // Heterodyne beat whistle
+  // Soft lowpass-filtered heterodyne beat whistle (active ONLY while tuning)
   private heteroOsc: OscillatorNode | null = null;
+  private heteroFilter: BiquadFilterNode | null = null;
   private heteroGain: GainNode | null = null;
+  private tuningActive = false;
+  private heteroFadeTimer: number | null = null;
+  private backgroundTabMode = false;
 
   // Dark ambient harmonic bed (drone underneath generative score)
   private droneOscs: OscillatorNode[] = [];
@@ -67,6 +72,13 @@ class ShortwaveRadioEngine {
   // Subtle ferric tape hiss floor
   private hissSource: AudioBufferSourceNode | null = null;
   private hissGain: GainNode | null = null;
+
+  // Spatial 50Hz industrial transformer hum (audible near Thermal Plant / underground pipe)
+  private humOsc: OscillatorNode | null = null;
+  private humGain: GainNode | null = null;
+  private spatialFactor = 1.0;
+  private industrialHum = 0;
+  private worldAct: WorldActId = 'act2';
 
   // Per-station local MP3 bindings
   private boundTracks = new Map<string, BoundChannelNodes>();
@@ -79,6 +91,7 @@ class ShortwaveRadioEngine {
   private nextMorseTime = 0;
   private lastKickAt = 0;
   private lastMorseAt = 0;
+  private lastMorseDur = 0.13;
 
   private unlocked = false;
   private muted = false;
@@ -307,17 +320,46 @@ class ShortwaveRadioEngine {
 
     const heteroOsc = ctx.createOscillator();
     heteroOsc.type = 'sine';
-    heteroOsc.frequency.value = 900;
+    heteroOsc.frequency.value = 420;
+
+    // Warm lowpass filter strictly suppresses piercing high harmonics (< 850 Hz)
+    const heteroFilter = ctx.createBiquadFilter();
+    heteroFilter.type = 'lowpass';
+    heteroFilter.frequency.value = 820;
+    heteroFilter.Q.value = 0.7;
 
     const heteroGain = ctx.createGain();
     heteroGain.gain.value = 0;
 
-    heteroOsc.connect(heteroGain);
+    heteroOsc.connect(heteroFilter);
+    heteroFilter.connect(heteroGain);
     heteroGain.connect(dest);
     heteroOsc.start();
 
     this.heteroOsc = heteroOsc;
+    this.heteroFilter = heteroFilter;
     this.heteroGain = heteroGain;
+
+    // Warm 50Hz industrial transformer hum (lowpassed at 135Hz, strictly subtle <= 0.055)
+    const humOsc = ctx.createOscillator();
+    humOsc.type = 'sawtooth';
+    humOsc.frequency.value = 50;
+
+    const humFilter = ctx.createBiquadFilter();
+    humFilter.type = 'lowpass';
+    humFilter.frequency.value = 135;
+    humFilter.Q.value = 1.1;
+
+    const humGain = ctx.createGain();
+    humGain.gain.value = 0;
+
+    humOsc.connect(humFilter);
+    humFilter.connect(humGain);
+    humGain.connect(dest);
+    humOsc.start();
+
+    this.humOsc = humOsc;
+    this.humGain = humGain;
   }
 
   private setupAmbientDrone(ctx: AudioContext, dest: AudioNode): void {
@@ -386,6 +428,16 @@ class ShortwaveRadioEngine {
       const lookahead = 0.24;
 
       if (this.currentStationId === 'number-station') {
+        // Only transmit the mysterious low-frequency Morse code when strictly locked on 94.0 ± 0.05
+        if (!this.isLocked) return;
+        // Act I (23:00) & Act III (04:40): sparse standby calibration pulse; Act II (02:00): full 02:17 cipher broadcast
+        if (this.worldAct !== 'act2') {
+          if (now >= this.nextMorseTime) {
+            this.playSoftStandbyTick(now + 0.02);
+            this.nextMorseTime = now + (this.worldAct === 'act1' ? 3.2 : 4.5);
+          }
+          return;
+        }
         while (this.nextMorseTime < now + lookahead) {
           this.scheduleMorseStep(this.nextMorseTime);
         }
@@ -543,30 +595,46 @@ class ShortwaveRadioEngine {
 
     if (!item.on) return;
     this.lastMorseAt = performance.now();
+    this.lastMorseDur = item.dur;
 
+    // Deep, rounded low-mid shortwave pulse (warm lowpass <= 620 Hz, never piercing)
     const osc = this.ctx.createOscillator();
-    const bp = this.ctx.createBiquadFilter();
+    const lp = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
 
-    osc.type = 'sine';
+    osc.type = 'triangle';
     osc.frequency.setValueAtTime(item.freq, time);
 
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(item.freq, time);
-    bp.Q.value = 4.0;
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(580, time);
+    lp.Q.value = 1.2;
 
     gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(0.11, time + 0.012);
-    gain.gain.setValueAtTime(0.10, time + Math.max(0.02, item.dur - 0.02));
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + item.dur + 0.015);
+    gain.gain.linearRampToValueAtTime(0.11, time + 0.018);
+    gain.gain.setValueAtTime(0.095, time + Math.max(0.024, item.dur - 0.025));
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + item.dur + 0.025);
 
-    osc.connect(bp);
-    bp.connect(gain);
+    osc.connect(lp);
+    lp.connect(gain);
     gain.connect(this.musicBus);
     if (this.delaySend) gain.connect(this.delaySend);
+    if (this.reverbSend) gain.connect(this.reverbSend);
 
     osc.start(time);
-    osc.stop(time + item.dur + 0.03);
+    osc.stop(time + item.dur + 0.04);
+
+    // Subtle soft mechanical telegraph relay tick at onset
+    const tick = this.ctx.createOscillator();
+    const tickGain = this.ctx.createGain();
+    tick.type = 'sine';
+    tick.frequency.setValueAtTime(760, time);
+    tick.frequency.exponentialRampToValueAtTime(190, time + 0.012);
+    tickGain.gain.setValueAtTime(0.026, time);
+    tickGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.014);
+    tick.connect(tickGain);
+    tickGain.connect(this.musicBus);
+    tick.start(time);
+    tick.stop(time + 0.018);
   }
 
   // --- Bespoke Analog Synth Voices ---
@@ -841,6 +909,45 @@ class ShortwaveRadioEngine {
     this.applyTuningState(metrics.heterodyneHz, metrics.nearestStation);
   }
 
+  /**
+   * Notify audio engine when the user starts or releases a manual tuning gesture.
+   * Heterodyne whistle ONLY sounds during active tuning and fades out cleanly 0.8s after release.
+   */
+  public setTuningActive(active: boolean): void {
+    if (this.heteroFadeTimer !== null) {
+      window.clearTimeout(this.heteroFadeTimer);
+      this.heteroFadeTimer = null;
+    }
+
+    if (active) {
+      this.tuningActive = true;
+      this.applyTuningState();
+    } else {
+      // Allow a brief 0.8s smooth fade after releasing the dial, then silence heterodyne completely
+      this.heteroFadeTimer = window.setTimeout(() => {
+        this.heteroFadeTimer = null;
+        this.tuningActive = false;
+        this.applyTuningState();
+      }, 800);
+    }
+  }
+
+  /**
+   * When switching away from TUNER to POSTCARDS or ARCHIVE, immediately silence heterodyne
+   * and attenuate static/hiss by 85%, leaving only the warm radio music & chord bed.
+   */
+  public setBackgroundTabMode(inBackgroundTab: boolean): void {
+    this.backgroundTabMode = inBackgroundTab;
+    if (inBackgroundTab) {
+      this.tuningActive = false;
+      if (this.heteroFadeTimer !== null) {
+        window.clearTimeout(this.heteroFadeTimer);
+        this.heteroFadeTimer = null;
+      }
+    }
+    this.applyTuningState();
+  }
+
   private applyTuningState(heterodyneHz?: number, nearestStation?: Station | null): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
@@ -851,27 +958,44 @@ class ShortwaveRadioEngine {
 
     const signal = metrics.signal;
     const staticAmount = 1 - signal;
+    // Attenuate static & hiss by 85% when reading Postcards or browsing Archive
+    const bgNoiseMult = this.backgroundTabMode ? 0.15 : 1.0;
 
     if (this.staticGain && this.staticFilter) {
-      const targetStatic = this.staticEnabled
-        ? 0.013 + Math.pow(staticAmount, 1.25) * 0.24
-        : Math.pow(staticAmount, 1.5) * 0.09;
-      this.staticGain.gain.setTargetAtTime(targetStatic, now, 0.045);
-      this.staticFilter.frequency.setTargetAtTime(950 + staticAmount * 1450, now, 0.06);
+      const baseStatic = this.staticEnabled
+        ? 0.011 + Math.pow(staticAmount, 1.3) * 0.2
+        : Math.pow(staticAmount, 1.55) * 0.06;
+      const targetStatic = baseStatic * bgNoiseMult;
+      this.staticGain.gain.setTargetAtTime(targetStatic, now, 0.065);
+      this.staticFilter.frequency.setTargetAtTime(
+        this.backgroundTabMode ? 680 : 880 + staticAmount * 1150,
+        now,
+        0.08
+      );
     }
 
     if (this.hissGain) {
-      this.hissGain.gain.setTargetAtTime(this.staticEnabled ? 0.009 : 0, now, 0.08);
+      const targetHiss = (this.staticEnabled ? 0.008 : 0) * bgNoiseMult;
+      this.hissGain.gain.setTargetAtTime(targetHiss, now, 0.09);
     }
 
-    if (this.heteroOsc && this.heteroGain) {
-      if (metrics.heterodyneHz > 0 && !metrics.isLocked) {
-        this.heteroOsc.frequency.setTargetAtTime(metrics.heterodyneHz, now, 0.03);
+    // Strict gentle heterodyne: ONLY while actively tuning on TUNER tab, <= 860 Hz, gain <= 0.022
+    if (this.heteroOsc && this.heteroGain && this.heteroFilter) {
+      const canPlayHetero =
+        this.tuningActive &&
+        !this.backgroundTabMode &&
+        metrics.heterodyneHz > 0 &&
+        !metrics.isLocked;
+
+      if (canPlayHetero) {
+        const safeHz = Math.min(860, Math.max(150, metrics.heterodyneHz));
+        this.heteroOsc.frequency.setTargetAtTime(safeHz, now, 0.035);
+        this.heteroFilter.frequency.setTargetAtTime(Math.min(840, safeHz + 120), now, 0.04);
         const proximity = Math.sin(Math.min(1, metrics.signal) * Math.PI);
-        const whistleGain = (this.staticEnabled ? 0.028 : 0.012) * Math.max(0.18, proximity);
-        this.heteroGain.gain.setTargetAtTime(whistleGain, now, 0.04);
+        const whistleGain = (this.staticEnabled ? 0.022 : 0.01) * Math.max(0.15, proximity);
+        this.heteroGain.gain.setTargetAtTime(whistleGain, now, 0.05);
       } else {
-        this.heteroGain.gain.setTargetAtTime(0, now, 0.04);
+        this.heteroGain.gain.setTargetAtTime(0, now, 0.14);
       }
     }
 
@@ -886,18 +1010,29 @@ class ShortwaveRadioEngine {
       this.droneFilter.frequency.setTargetAtTime(activeStation.drone.cutoffHz, now, 0.3);
       this.droneLfo.frequency.setTargetAtTime(activeStation.drone.lfoRate, now, 0.3);
 
-      const targetDroneGain = useInternalScore ? Math.pow(signal, 1.8) * 0.17 : 0;
+      // Keep soft ambient bed gently present on background tabs even if dial was slightly off-carrier
+      const effectiveBedSignal = this.backgroundTabMode
+        ? Math.max(0.45, signal * this.spatialFactor)
+        : signal * this.spatialFactor;
+      const targetDroneGain = useInternalScore ? Math.pow(effectiveBedSignal, 1.7) * 0.17 : 0;
       this.droneGain.gain.setTargetAtTime(targetDroneGain, now, 0.14);
     }
 
+    if (this.humGain) {
+      const targetHum = this.muted || this.poweredOff ? 0 : this.industrialHum * 0.048;
+      this.humGain.gain.setTargetAtTime(targetHum, now, 0.18);
+    }
+
     if (this.musicBus) {
-      const targetMusicGain = useInternalScore ? Math.pow(signal, 1.65) * 0.85 : 0;
+      const spatialMod = 0.55 + this.spatialFactor * 0.45;
+      const targetMusicGain = useInternalScore ? Math.pow(signal, 1.65) * 0.85 * spatialMod : 0;
       this.musicBus.gain.setTargetAtTime(targetMusicGain, now, 0.12);
     }
 
     this.boundTracks.forEach((node, stationId) => {
       const isCurrent = activeStation?.id === stationId;
-      const targetVol = isCurrent ? Math.pow(signal, 1.6) * 0.9 : 0;
+      const spatialMod = 0.55 + this.spatialFactor * 0.45;
+      const targetVol = isCurrent ? Math.pow(signal, 1.6) * 0.9 * spatialMod : 0;
 
       if (node.gain) {
         node.gain.gain.setTargetAtTime(targetVol, now, 0.16);
@@ -953,6 +1088,66 @@ class ShortwaveRadioEngine {
   public setStaticEnabled(enabled: boolean): void {
     this.staticEnabled = enabled;
     this.applyTuningState();
+  }
+
+  /**
+   * Couples City Grid listener proximity with reception clarity and Thermal Plant 50Hz hum.
+   */
+  public setSpatialProfile(spatialFactor: number, industrialHum: number): void {
+    this.spatialFactor = Math.max(0.35, Math.min(1, spatialFactor));
+    this.industrialHum = Math.max(0, Math.min(1, industrialHum));
+    this.applyTuningState();
+  }
+
+  /**
+   * Syncs the active nocturnal act (23:00 / 02:00 / 04:40) to 94.0 MHz transmission state.
+   */
+  public setWorldAct(act: WorldActId): void {
+    this.worldAct = act;
+  }
+
+  private playSoftStandbyTick(time: number): void {
+    if (!this.ctx || !this.musicBus) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(220, time);
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.linearRampToValueAtTime(0.025, time + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.08);
+    osc.connect(gain);
+    gain.connect(this.musicBus);
+    osc.start(time);
+    osc.stop(time + 0.1);
+    this.lastMorseAt = performance.now();
+    this.lastMorseDur = 0.08;
+  }
+
+  /**
+   * Subtle analog harmonic chime when uncovering a redacted clue or secret mark.
+   */
+  public playClueUnlockChime(): void {
+    if (!this.ctx || this.muted || this.poweredOff) return;
+    const now = this.ctx.currentTime;
+    const freqs = [293.66, 440.0];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const filt = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.09);
+      filt.type = 'lowpass';
+      filt.frequency.value = 950;
+      g.gain.setValueAtTime(0.0001, now + idx * 0.09);
+      g.gain.linearRampToValueAtTime(0.08, now + idx * 0.09 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.65);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now + idx * 0.09);
+      osc.stop(now + idx * 0.09 + 0.7);
+    });
   }
 
   public bindStationAudio(stationId: string, file: File): BoundAudioMeta {
@@ -1191,19 +1386,19 @@ class ShortwaveRadioEngine {
   }
 
   /**
-   * Real-time Morse carrier pulse [0..1] for 94.0 MHz Number Station monochrome rings.
+   * Real-time Morse carrier pulse [0..1] for 94.0 MHz Number Station chart recorder & waterfall.
    */
   public getMorsePulse(timeSec: number): number {
-    if (this.unlocked && !this.muted && !this.poweredOff) {
+    if (this.unlocked && !this.muted && !this.poweredOff && this.isLocked && this.currentStationId === 'number-station') {
       const age = (performance.now() - this.lastMorseAt) / 1000;
-      if (age >= 0 && age < 0.36) {
-        return Math.pow(1 - age / 0.36, 1.7);
+      if (age >= 0 && age < this.lastMorseDur + 0.08) {
+        return age < this.lastMorseDur ? 0.96 : Math.max(0.05, 1 - (age - this.lastMorseDur) / 0.08);
       }
-      return 0.05;
+      return 0.04;
     }
     // Pre-unlock fallback Morse cadence
-    const cycle = (timeSec * 3.1) % 7;
-    return cycle < 0.4 || (cycle > 1.2 && cycle < 2.1) || (cycle > 3.6 && cycle < 4.0) ? 0.85 : 0.08;
+    const cycle = (timeSec * 2.6) % 7;
+    return cycle < 0.32 || (cycle > 1.0 && cycle < 1.9) || (cycle > 3.2 && cycle < 3.52) ? 0.88 : 0.06;
   }
 
   /**
@@ -1275,10 +1470,15 @@ class ShortwaveRadioEngine {
       window.clearInterval(this.seqTimer);
       this.seqTimer = null;
     }
+    if (this.heteroFadeTimer !== null) {
+      window.clearTimeout(this.heteroFadeTimer);
+      this.heteroFadeTimer = null;
+    }
     try {
       this.staticSource?.stop();
       this.hissSource?.stop();
       this.heteroOsc?.stop();
+      this.humOsc?.stop();
       this.droneLfo?.stop();
       this.droneOscs.forEach((o) => o.stop());
       this.boundTracks.forEach((node) => {
